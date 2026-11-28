@@ -1,4 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { JSDOM } from "jsdom";
+import { ActionRouter } from "../src/lib/router.js";
+import { registerObserveHandlers } from "../src/handlers/observe.js";
+import { stubDocumentChrome } from "./helpers/document-chrome.js";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -14,6 +18,68 @@ import { dirname, join } from "node:path";
  * 修复:放开排除直接收原生 input,在扫描循环里用「有包裹 <label> 祖先 OR
  * opacity:0」精准挡掉组件库 surrogate,只放行裸露真 input。
  */
+async function scanCheckboxes(html: string): Promise<any[]> {
+  const dom = new JSDOM(`<!doctype html><body>${html}</body>`, {
+    url: "https://example.test/", pretendToBeVisual: true, runScripts: "outside-only",
+  });
+  const win = dom.window as any;
+  try {
+    for (const name of ["window", "document", "HTMLElement", "HTMLInputElement", "HTMLAnchorElement", "Element", "Node", "ShadowRoot", "DocumentFragment", "SVGElement", "NodeFilter", "Text", "Comment", "location"]) {
+      vi.stubGlobal(name, name === "window" ? win : win[name]);
+    }
+    vi.stubGlobal("getComputedStyle", win.getComputedStyle.bind(win));
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
+    win.Element.prototype.getBoundingClientRect = function () {
+      const hidden = win.getComputedStyle(this).display === "none";
+      return { x: 10, y: 20, width: hidden ? 0 : 80, height: hidden ? 0 : 30, top: 20, left: 10, right: 90, bottom: 50 };
+    };
+    Object.defineProperty(win.document, "elementFromPoint", { value: () => null });
+    stubDocumentChrome([{ frameId: 0, parentFrameId: -1, dom }]);
+    const router = new ActionRouter();
+    registerObserveHandlers(router, undefined as any);
+    const response: any = await router.dispatch({ type: "tool_request", tool: "observe.snapshot", args: { format: "full", frames: "main", maxElements: 300 }, requestId: "checkbox-test", tabId: 42 });
+    if (response.error) throw new Error(JSON.stringify(response.error));
+    return response.result.elements;
+  } finally {
+    dom.window.close();
+    vi.unstubAllGlobals();
+  }
+}
+
+describe("observe checkbox inputs with button semantics", () => {
+  it("retains transparent button inputs including wrapped and fallback roles", async () => {
+    const elements = await scanCheckboxes(`
+      <input id="language" type="checkbox" role="button" aria-label="14 languages" style="opacity:0">
+      <label for="language" aria-hidden="true">14 languages</label>
+      <label>Wrapped <input id="wrapped-button" type="checkbox" role="button" aria-label="Wrapped button" style="opacity:0"></label>
+      <input id="fallback-button" type="radio" role="button checkbox" aria-label="Fallback button" style="opacity:0">
+    `);
+    for (const [id, name] of [["language", "14 languages"], ["wrapped-button", "Wrapped button"], ["fallback-button", "Fallback button"]]) {
+      const element = elements.find((item) => item.attrs?.id === id);
+      expect(element, id).toMatchObject({ role: "button", name });
+      expect(element.ref).toBeTruthy();
+    }
+  });
+
+  it("preserves native surrogate and hidden control filtering", async () => {
+    const elements = await scanCheckboxes(`
+      <input id="transparent-checkbox" type="checkbox" aria-label="Transparent" style="opacity:0">
+      <input id="transparent-radio" type="radio" aria-label="Transparent radio" style="opacity:0">
+      <input id="native-checkbox" type="checkbox" aria-label="Native checkbox">
+      <input id="native-radio" type="radio" aria-label="Native radio">
+      <label>Wrapped native <input id="wrapped-native" type="checkbox" aria-label="Wrapped native"></label>
+      <div inert><input id="inert" type="checkbox" role="button" aria-label="Inert"></div>
+      <input id="hidden" type="checkbox" role="button" aria-label="Hidden" style="visibility:hidden">
+      <input id="display-none" type="checkbox" role="button" aria-label="None" style="display:none">
+    `);
+    const ids = elements.map((item) => item.attrs?.id);
+    for (const id of ["transparent-checkbox", "transparent-radio", "wrapped-native", "inert", "hidden", "display-none"]) expect(ids).not.toContain(id);
+    expect(ids).toContain("native-checkbox");
+    expect(ids).toContain("native-radio");
+    expect(elements.some((item) => item.tag === "label" && item.name.includes("Wrapped native"))).toBe(true);
+  });
+});
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const OBSERVE_SRC = readFileSync(
   join(__dirname, "..", "src", "handlers", "observe.ts"),

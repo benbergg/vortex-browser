@@ -3722,7 +3722,8 @@ const INTERACTIVE_SELECTORS = [
           // 不回归组件库单现(2026-06-02 dogfood AB)。
           if (htmlEl.tagName === "INPUT") {
             const inputType = (htmlEl as HTMLInputElement).type;
-            if (inputType === "checkbox" || inputType === "radio") {
+            // 显式 button 是独立交互语义，透明覆盖层本身仍可能是唯一按钮。
+            if ((inputType === "checkbox" || inputType === "radio") && getRole(htmlEl) !== "button") {
               // opacity:0 自绘 surrogate(Ant Design inset:0 opacity:0 非 0 rect):
               // 真 input 透明、可见控件是别的元素,跳过避免收进不可见的 input。
               if (parseFloat(computedStyle.opacity) === 0) {
