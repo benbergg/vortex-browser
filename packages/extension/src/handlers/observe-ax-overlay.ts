@@ -141,6 +141,19 @@ export function computeAXOverlay(
   // `dialog "Quick search"` 的 state 为 null,而 AX 给 modal:true(2026-11-28)。
   // 语义:原始值严格等于布尔 true 才输出;缺失/false/字符串 "false"/其他非布尔
   // 一律不输出(与 ax-snapshot.ts 的 focused 判定同纪律)。
+  // 第2轮: hasPopup 是弹层可供性(agent 据此预判「点开→在弹层里选」)。
+  // DOM 派生路径只认显式 aria-haspopup 属性(observe.ts),真实站 MDN 搜索框
+  // (role=combobox, 无 aria-haspopup)两边都拿不到 → 丢失 AX 给出的
+  // haspopup="listbox"(2026-11-28 MDN 站内搜索复现)。
+  // 语义:menu|listbox|tree|grid|dialog 原样;"true" 按 observe 既有约定归一化为
+  // "menu";"false"/缺失/非法 token 不输出(不创建该键,故不覆盖 DOM 已派生的值)。
+  const hasPopup = getProp(node, "hasPopup");
+  if (hasPopup === "menu" || hasPopup === "listbox" || hasPopup === "tree" ||
+      hasPopup === "grid" || hasPopup === "dialog") {
+    state.haspopup = hasPopup;
+  } else if (hasPopup === "true") {
+    state.haspopup = "menu";
+  }
   if (getProp(node, "focused") === true) state.focused = true;
   if (getProp(node, "focusable") === true) state.focusable = true;
   if (getProp(node, "modal") === true) state.modal = true;

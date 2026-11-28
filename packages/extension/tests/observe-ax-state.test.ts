@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
 import { ActionRouter } from "../src/lib/router.js";
 import { registerObserveHandlers } from "../src/handlers/observe.js";
-import { computeAXOverlay } from "../src/handlers/observe-ax-overlay.js";
+import { computeAXOverlay, applyOverlay } from "../src/handlers/observe-ax-overlay.js";
 import type { CDPAXNode } from "../src/reasoning/types.js";
 
 import { stubDocumentChrome } from "./helpers/document-chrome.js";
@@ -227,5 +227,68 @@ describe("observe.snapshot: AX 焦点/可聚焦/模态状态(R7)", () => {
     expect(el!.state?.focused).toBeUndefined();
     expect(el!.state?.focusable).toBeUndefined();
     expect(el!.state?.modal).toBeUndefined();
+  });
+});
+
+/**
+ * 第2轮:observe.snapshot 的 AX 覆盖层补 hasPopup(弹层可供性)。
+ *
+ * 缺陷(2026-11-28 真实站复现):developer.mozilla.org 站内搜索的 combobox
+ * (input#q,role=combobox,无 aria-haspopup 属性)DOM 派生路径拿不到 haspopup,
+ * AX 覆盖层又未映射 CDP `hasPopup` 属性 → observe 只给
+ * {autocomplete,expanded,focused,focusable},丢失 AX 给出的 haspopup="listbox";
+ * 同一工具的 content.getAccessibilityTree 对同一节点却给 haspopup:"listbox"。
+ *
+ * 语义规则:取值严格等于 menu|listbox|tree|grid|dialog 原样输出;"true" 按 observe
+ * 既有约定归一化为 "menu";"false"/缺失/非法 token 一律不输出(不创建该键,
+ * 以免覆盖 DOM 已派生的 haspopup)。
+ */
+describe("computeAXOverlay: hasPopup 弹层可供性(第2轮)", () => {
+  it.each(["menu", "listbox", "tree", "grid", "dialog"])("hasPopup=%s 原样输出", (raw) => {
+    const node = ax({ role: { value: "combobox" }, properties: [prop("hasPopup", raw)] });
+    const r = computeAXOverlay({ backendId: 10, role: "input", name: "" }, node);
+    expect(r.state?.haspopup).toBe(raw);
+  });
+
+  it("hasPopup=true 按 observe 既有约定归一化为 menu", () => {
+    const node = ax({ role: { value: "button" }, properties: [prop("hasPopup", "true")] });
+    const r = computeAXOverlay({ backendId: 11, role: "button", name: "" }, node);
+    expect(r.state?.haspopup).toBe("menu");
+  });
+
+  it.each([
+    ["false", false],
+    ["字符串 false", "false"],
+    ["非法 token", "garbage"],
+    ["null", null],
+    ["undefined", undefined],
+  ])("hasPopup 原值 %s → 不输出该键(负例混入 focused:true 确保 state 存在)", (_label, raw) => {
+    const node = ax({ role: { value: "combobox" }, properties: [prop("focused", true), prop("hasPopup", raw)] });
+    const r = computeAXOverlay({ backendId: 12, role: "input", name: "" }, node);
+    expect(r.state).toBeDefined();
+    expect(r.state?.focused).toBe(true);
+    expect(r.state?.haspopup).toBeUndefined();
+    expect(r.state ? "haspopup" in r.state : false).toBe(false);
+  });
+
+  it("AX 缺失 hasPopup 时不创建该键:applyOverlay 保留 DOM 已派生的 haspopup", () => {
+    const els: any[] = [{ role: "button", name: "更多", state: { haspopup: "menu" } }];
+    const node = ax({ role: { value: "button" }, name: { value: "更多" } });
+    applyOverlay(els, new Map([[0, 100]]), new Map([[100, node]]), new Map());
+    expect(els[0].state.haspopup).toBe("menu");
+  });
+
+  it("AX hasPopup=false 时不创建该键:applyOverlay 保留 DOM 已派生的 haspopup", () => {
+    const els: any[] = [{ role: "button", name: "更多", state: { haspopup: "menu" } }];
+    const node = ax({ role: { value: "button" }, name: { value: "更多" }, properties: [prop("hasPopup", false)] });
+    applyOverlay(els, new Map([[0, 100]]), new Map([[100, node]]), new Map());
+    expect(els[0].state.haspopup).toBe("menu");
+  });
+
+  it("AX 合法 hasPopup 覆盖 DOM 同键(AX 更准,与既有 overlay 优先级一致)", () => {
+    const els: any[] = [{ role: "combobox", name: "Search", state: { haspopup: "menu" } }];
+    const node = ax({ role: { value: "combobox" }, name: { value: "Search" }, properties: [prop("hasPopup", "listbox")] });
+    applyOverlay(els, new Map([[0, 100]]), new Map([[100, node]]), new Map());
+    expect(els[0].state.haspopup).toBe("listbox");
   });
 });

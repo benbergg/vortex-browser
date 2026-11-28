@@ -84,6 +84,8 @@ export interface AXOverlayInfo {
     expanded?: boolean; required?: boolean; readonly?: boolean; invalid?: boolean;
     /** aria-autocomplete=list/both/none, combobox 自动补全语义。@since R1 B003 */
     autocomplete?: "list" | "both" | "none" | "inline";
+    /** AX hasPopup:弹层可供性(menu/listbox/tree/grid/dialog)。@since 第2轮 */
+    haspopup?: string;
     /** aria-pressed=true, toggle button 状态(与 [active] 同源不同义)。@since R1 B004 */
     pressed?: boolean;
     /** AX focused=true:键盘焦点当前落在该元素上。@since R7 */
