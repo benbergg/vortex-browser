@@ -84,7 +84,9 @@ describe("observe UI state extraction (@since 0.4.0 O-8)", () => {
   it("ScannedElement and elementsOut types include optional state field", () => {
     // 类型层把 state 暴露出来，不要让它只出现在页面内然后被 outer 丢掉
     expect(OBSERVE_SRC).toMatch(
-      /state\?:\s*\{\s*checked\?:\s*boolean[\s\S]{0,360}?invalid\?:\s*boolean[\s\S]{0,90}?\}/,
+      // 窗口放宽到 400:R7 给 state 类型补 focused/focusable/modal 注释后,
+      // invalid 到收尾 } 距离约 315 字符,原 90 字符窗口会误判为「类型里没有 invalid」。
+      /state\?:\s*\{\s*checked\?:\s*boolean[\s\S]{0,360}?invalid\?:\s*boolean[\s\S]{0,400}?\}/,
     );
   });
 
