@@ -1,34 +1,46 @@
-// @vitest-environment jsdom
+// @vitest-environment node
 /**
  * Description: 模态作用域(Modal Scoping)—— aria-modal=true 弹层打开时,observe 把模态控件
  *   与整页背景平铺混合返回(N002 T2-2,Element Plus dialog 实测复现:模态 3 按钮混进 56 个
  *   背景元素)。修复:检测 active modal → 裁剪 baseCandidates 到模态子树 + 发 # modal: meta。
  *   本测试直测从 inject func 提取的纯导出(isModalOverlayRoot / selectActiveModal /
  *   scopeCandidatesToModal),并 source-lock inject func 内联副本不漂移。
+ *
+ * 环境说明:本文件用 node 环境(不是 jsdom)——新增的「生产扫描行为」组要 import
+ *   tests/helpers/document-chrome.ts(它经 vite 拉起 esbuild);esbuild 在 jsdom 环境里
+ *   会踩 "TextEncoder().encode() instanceof Uint8Array" 不变量。DOM 夹具改由本文件自建
+ *   JSDOM 提供(同 observe-role-fallback.test.ts 的做法)。
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { JSDOM } from "jsdom";
+import { ActionRouter } from "../src/lib/router.js";
+import { stubDocumentChrome } from "./helpers/document-chrome.js";
 import {
   isModalOverlayRoot,
   selectActiveModal,
-  selectActiveModalLike,
   scopeCandidatesToModal,
-  isModalLikeOverlay,
+  registerObserveHandlers,
 } from "../src/handlers/observe.js";
 
+const { document: elDocument } = new JSDOM("<!doctype html><body></body>").window;
+
 function el(html: string): HTMLElement {
-  const d = document.createElement("div");
+  const d = elDocument.createElement("div");
   d.innerHTML = html.trim();
   return d.firstElementChild as HTMLElement;
 }
 
-const vp = () => ({ w: 1000, h: 1000 });
-
 describe("modal-scope: isModalOverlayRoot", () => {
   it("aria-modal=true → true", () => {
     expect(isModalOverlayRoot(el('<div role="dialog" aria-modal="true"></div>'))).toBe(true);
+  });
+  it("aria-modal=true(任意尺寸,小 220x300 也算) → true", () => {
+    // 迁自已删除的 isModalLikeOverlay 组:aria-modal=true 是唯一硬门,与尺寸无关。
+    const e = { getAttribute: (n: string) => (n === "aria-modal" ? "true" : null) };
+    expect(isModalOverlayRoot(e as unknown as Element)).toBe(true);
   });
   it("role=dialog 无 aria-modal → false(不裁剪伪模态)", () => {
     expect(isModalOverlayRoot(el('<div role="dialog"></div>'))).toBe(false);
@@ -56,29 +68,9 @@ describe("modal-scope: selectActiveModal", () => {
     const inner = el('<div role="dialog" aria-modal="true" aria-label="Inner"></div>');
     expect(selectActiveModal([outer, inner])).toBe(inner);
   });
-});
-
-describe("modal-scope: selectActiveModalLike(多信号分层优先,aria-modal 权威)", () => {
-  it("真模态(aria-modal=true)优先于 DOM 序靠后的伪模态(仅 role=dialog)", () => {
-    // 回归守护:真模态 Tips 在前、伪模态 Hint(无 aria-modal)在后,旧 last-wins 误选 Hint
-    // → 真模态被裁剪抑制(2026-06-29 modal-scope synth fixture live 实测)。
-    const tips = el('<div role="dialog" aria-modal="true" aria-label="Tips"></div>');
-    const hint = el('<div role="dialog" aria-label="Hint"></div>');
-    expect(selectActiveModalLike([tips, hint], undefined, vp)).toBe(tips);
-  });
-  it("无 aria-modal 时回退多信号:仅 role=dialog 的伪模态(兜底 antd/shadcn)", () => {
-    const dlg = el('<div role="dialog" aria-label="antd"></div>');
-    const lb = el('<div role="listbox"></div>');
-    expect(selectActiveModalLike([lb, dlg], undefined, vp)).toBe(dlg);
-  });
-  it("多个 aria-modal=true 嵌套 → 取最后一个(顶层),不被后续伪模态夺位", () => {
-    const outer = el('<div role="dialog" aria-modal="true"></div>');
-    const inner = el('<div role="dialog" aria-modal="true"></div>');
-    const pseudo = el('<div role="dialog"></div>');
-    expect(selectActiveModalLike([outer, inner, pseudo], undefined, vp)).toBe(inner);
-  });
   it("无任何模态信号 → null(零漂移)", () => {
-    expect(selectActiveModalLike([el('<div role="listbox"></div>')], undefined, vp)).toBe(null);
+    // 迁自已删除的 selectActiveModalLike 组:无 aria-modal=true 即无模态根。
+    expect(selectActiveModal([el('<div role="listbox"></div>')])).toBe(null);
   });
 });
 
@@ -114,11 +106,33 @@ describe("modal-scope: source-lock(inject func 内联副本同步)", () => {
   it("inject func 内联 selectActiveModal 同名逻辑存在", () => {
     expect(src).toContain("__activeModal");
   });
-  it("inject func 内联模态选择是分层优先(aria-modal 权威),与 selectActiveModalLike 同步", () => {
-    // 回归守护:防 inline 退回 last-wins 让伪模态夺位真模态(2026-06-29 modal-scope live)。
-    expect(src).toContain("__activeStrictModal");
-    expect(src).toContain("__activeLikeModal");
-    expect(src).toMatch(/__activeModal\s*=\s*__activeStrictModal\s*\?\?\s*__activeLikeModal/);
+  it("inject func 内联模态选择只认 aria-modal=true(无 role 语义门 / 几何门 / 旧函数)", () => {
+    // 本轮(方案 X)把模态根判据收敛为唯一 ARIA 权威信号 aria-modal="true":
+    // role=dialog 语义门与近满屏几何门都删掉(几何/结构不能证明「背景被阻断」——
+    // OneTrust cookie 容器即 role=dialog + 小尺寸 + fixed)。
+    // 源码锁取「模态选择块」= let __activeModal … let __modalMeta 之间,去掉注释行后判。
+    const start = src.indexOf("let __activeModal");
+    const end = src.indexOf("let __modalMeta");
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const modalBlock = src
+      .slice(start, end)
+      .split("\n")
+      .filter((line) => !line.trim().startsWith("//"))
+      .join("\n");
+    expect(modalBlock).toMatch(/getAttribute\(["']aria-modal["']\)\s*===\s*["']true["']/);
+    expect(modalBlock).not.toMatch(/role/);
+    expect(modalBlock).not.toMatch(/getBoundingClientRect/);
+    expect(modalBlock).not.toMatch(/innerWidth|innerHeight/);
+    // 旧的分层变量已随本轮删除。
+    expect(src).not.toContain("__activeStrictModal");
+    expect(src).not.toContain("__activeLikeModal");
+    expect(src).not.toMatch(/__activeModal\s*=\s*__activeStrictModal/);
+    // 旧的两个导出已删除:禁止「定义或调用」(注释里提及历史名称是允许的)。
+    expect(src).not.toMatch(/function\s+selectActiveModalLike/);
+    expect(src).not.toMatch(/function\s+isModalLikeOverlay/);
+    expect(src).not.toContain("selectActiveModalLike(");
+    expect(src).not.toContain("isModalLikeOverlay(");
   });
   it("R3 B010 修复: activeModal 显式注入 baseCandidates,dialog 容器自身召回", () => {
     // R3 评测发现:role=dialog aria-modal=true 的 modal 容器在 observe 输出
@@ -360,52 +374,187 @@ it("R17 B027: INTERACTIVE_SELECTORS 含 [role=search] 让 search landmark 容器
   });
 });
 
-describe("modal-scope: isModalLikeOverlay (N0002 B002 — 多信号 modal 判定)", () => {
-  // 构造 mock Element:对象字面量带 getAttribute + getBoundingClientRect,viewport 固定 1440x800。
-  // 之所以用对象字面量而非真实 DOM:getBoundingClientRect 在 jsdom 里恒返回 0,无法覆盖覆盖门逻辑。
-  const VIEW = { w: 1440, h: 800 };
-  type MockEl = {
-    getAttribute: (n: string) => string | null;
-    getBoundingClientRect: () => { width: number; height: number };
+/* ------------------------------------------------------------------ *
+ * 生产扫描行为(L2):真实生产注入函数 + jsdom 夹具 + chrome 桩。
+ * 每个用例自建一个 JSDOM 页面(observe-role-fallback.test.ts 的做法):
+ * stubDocumentChrome 的 chrome.scripting.executeScript 把序列化后的 inject func
+ * 在该 JSDOM window 里 eval 执行。矩形是桩(按元素上的 data-rect="宽,高"),
+ * 只判定「谁被选为模态根 / 谁被标 behindModal」。
+ * ------------------------------------------------------------------ */
+
+/** 夹具页面 HTML(写进 JSDOM 的 #host 容器)。 */
+function page(html: string): string {
+  return html;
+}
+
+async function runObserve(html: string, args: Record<string, unknown> = {}): Promise<any> {
+  const dom = new JSDOM(`<!doctype html><body><div id="host">${html}</div></body>`, {
+    url: "https://example.test/",
+    pretendToBeVisual: true,
+    runScripts: "outside-only",
+  });
+  const win = dom.window as any;
+  for (const name of [
+    "window", "document", "HTMLElement", "HTMLInputElement", "HTMLAnchorElement", "Element",
+    "Node", "ShadowRoot", "DocumentFragment", "SVGElement", "NodeFilter", "Text", "Comment", "location",
+  ]) {
+    vi.stubGlobal(name, name === "window" ? win : win[name]);
+  }
+  const rawGetComputedStyle = win.getComputedStyle.bind(win);
+  win.getComputedStyle = (el: any) => {
+    try {
+      return rawGetComputedStyle(el);
+    } catch {
+      return new Proxy({}, { get: (_t: any, p: string) => (p === "getPropertyValue" ? () => "" : "") }) as any;
+    }
   };
-  const mockEl = (attrs: Record<string, string | null>, w: number, h: number): MockEl => ({
-    getAttribute: (n: string) => (n in attrs ? attrs[n] ?? null : null),
-    getBoundingClientRect: () => ({ width: w, height: h } as DOMRect),
+  vi.stubGlobal("getComputedStyle", win.getComputedStyle);
+  win.CSS = { escape: (value: string) => value };
+  vi.stubGlobal("CSS", win.CSS);
+  // 矩形桩:元素上的 data-rect="宽,高",缺省 80x30(非零即可见)。
+  win.Element.prototype.getBoundingClientRect = function (this: any) {
+    const raw = this.getAttribute?.("data-rect");
+    const [w, h] = raw ? raw.split(",").map(Number) : [80, 30];
+    return { x: 10, y: 20, width: w, height: h, top: 20, left: 10, right: 10 + w, bottom: 20 + h };
+  };
+  Object.defineProperty(win.document, "elementFromPoint", { value: () => null, configurable: true });
+  stubDocumentChrome([{ frameId: 0, parentFrameId: -1, dom }]);
+  const router = new ActionRouter();
+  registerObserveHandlers(router, undefined as any);
+  const response: any = await router.dispatch({
+    type: "tool_request",
+    tool: "observe.snapshot",
+    args: { format: "full", frames: "main", maxElements: 300, ...args },
+    requestId: "modal-scope",
+    tabId: 42,
+  });
+  if (response.error) throw new Error(`observe.snapshot failed: ${JSON.stringify(response.error)}`);
+  return response.result;
+}
+
+const testIds = (elements: any[]) => elements.map((e) => e?.attrs?.["data-testid"]).filter(Boolean);
+const isBehind = (elements: any[], testId: string) =>
+  elements.find((e) => e?.attrs?.["data-testid"] === testId)?.behindModal === true;
+
+/** 缺陷现场复刻:OneTrust cookie 横幅(role=dialog、无 aria-modal、小尺寸 fixed)。 */
+const COOKIE_CONTAINER = `<div role="dialog" aria-label="Privacy" data-testid="cookie" data-rect="362,131"
+  style="position:fixed;left:0;top:0;width:362px;height:131px;z-index:9999">
+  <button data-testid="cookie-accept">Accept</button>
+</div>`;
+
+/** 5 个背景交互元素(用于 suppressed 计数与背景召回断言)。 */
+const BACKGROUNDS = `<a href="/a" data-testid="bg1">One</a>
+<a href="/b" data-testid="bg2">Two</a>
+<a href="/c" data-testid="bg3">Three</a>
+<button data-testid="bg4">Four</button>
+<button data-testid="bg5">Five</button>`;
+
+describe("modal-scope: 生产扫描行为", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
-  it("aria-modal=true(任意尺寸,小 220x300 也算) → true", () => {
-    const e = mockEl({ "aria-modal": "true" }, 220, 300);
-    expect(isModalLikeOverlay(e as unknown as Element, undefined, () => VIEW)).toBe(true);
+  it("B1【RED】role=dialog cookie 容器(362x131)+背景 → filter=all 时无任何元素带 behindModal", async () => {
+    const dom = page(COOKIE_CONTAINER + BACKGROUNDS);
+    const r = await runObserve(dom, { filter: "all" });
+    expect(testIds(r.elements)).toEqual(expect.arrayContaining(["bg1", "bg5"]));
+    expect(r.elements.filter((e: any) => e.behindModal === true)).toEqual([]);
   });
 
-  it("role=dialog 无 aria-modal,小尺寸 600x400(伪模态) → true(语义门)", () => {
-    const e = mockEl({ role: "dialog" }, 600, 400);
-    expect(isModalLikeOverlay(e as unknown as Element, undefined, () => VIEW)).toBe(true);
+  it("B2【RED】同夹具 → 默认档背景全部召回、无 # modal: meta", async () => {
+    const dom = page(COOKIE_CONTAINER + BACKGROUNDS);
+    const r = await runObserve(dom, { filter: "interactive" });
+    expect(testIds(r.elements)).toEqual(expect.arrayContaining(["bg1", "bg2", "bg3", "bg4", "bg5"]));
+    expect(r.frames[0].modal).toBeUndefined();
   });
 
-  it("role=alertdialog 无 aria-modal,小尺寸 → true", () => {
-    const e = mockEl({ role: "alertdialog" }, 500, 350);
-    expect(isModalLikeOverlay(e as unknown as Element, undefined, () => VIEW)).toBe(true);
+  it("B3【RED】role=dialog 400x300 无 aria-modal、无背景板 → 无 modal meta、背景不被抑制", async () => {
+    const dom = page(`<div role="dialog" aria-label="Fake" data-testid="fake" data-rect="400,300"
+      style="position:fixed;left:100px;top:100px;width:400px;height:300px;z-index:5000">
+      <button data-testid="fake-ok">OK</button></div>
+      <a href="/a" data-testid="bg1">One</a>
+      <a href="/b" data-testid="bg2">Two</a>`);
+    const r = await runObserve(dom, { filter: "interactive" });
+    expect(r.frames[0].modal).toBeUndefined();
+    expect(testIds(r.elements)).toEqual(expect.arrayContaining(["bg1", "bg2", "fake-ok"]));
   });
 
-  it("无 role 无 aria-modal,但全屏 1440x788(0.82 宽,0.985 高) → true(覆盖门)", () => {
-    const e = mockEl({}, 1440, 788);
-    expect(isModalLikeOverlay(e as unknown as Element, undefined, () => VIEW)).toBe(true);
+  it("B4【RED】近满屏 fixed scrim(1200x780)包住 role=dialog 容器 → 无 modal meta、无 behindModal", async () => {
+    const html = `<div data-testid="scrim" data-rect="1200,780"
+      style="position:fixed;left:0;top:0;width:1200px;height:780px;z-index:9998">
+      <div role="dialog" aria-label="Fake" data-testid="fake" data-rect="400,300"
+        style="position:fixed;left:200px;top:100px;width:400px;height:300px;z-index:9999">
+        <button data-testid="fake-ok">OK</button></div></div>
+      <a href="/a" data-testid="bg1">One</a>`;
+    const all = await runObserve(html, { filter: "all" });
+    expect(all.elements.filter((e: any) => e.behindModal === true)).toEqual([]);
+    const def = await runObserve(html, { filter: "interactive" });
+    expect(def.frames[0].modal).toBeUndefined();
   });
 
-  it("无 role 无 aria-modal,小尺寸 220x300(el-select popper) → false", () => {
-    const e = mockEl({}, 220, 300);
-    expect(isModalLikeOverlay(e as unknown as Element, undefined, () => VIEW)).toBe(false);
+  it("B5【护栏】aria-modal=true 400x300 + 背景 → 默认档仅返回模态子树(容器 + 2 个内部控件)", async () => {
+    const dom = page(`<div role="dialog" aria-modal="true" aria-label="Delete file" data-testid="modal"
+      data-rect="400,300" style="position:fixed;left:100px;top:100px;width:400px;height:300px;z-index:9999">
+      <button data-testid="m-ok">Delete</button>
+      <button data-testid="m-cancel">Cancel</button></div>${BACKGROUNDS}`);
+    const r = await runObserve(dom, { filter: "interactive" });
+    // 只剩模态子树:模态容器(role=dialog 在 [role] 采集器里,进 baseCandidates 且就是模态根)
+    // + 模态内部的 2 个控件;5 个背景元素全被抑制。
+    expect(testIds(r.elements).sort()).toEqual(["m-cancel", "m-ok", "modal"]);
+    expect(r.frames[0].modal).toEqual({ name: "Delete file", role: "dialog", suppressed: 5 });
   });
 
-  it("role 多个空格分词 + 第一 token 为 dialog → 仍判 true", () => {
-    const e = mockEl({ role: "dialog  extra tokens" }, 100, 100);
-    expect(isModalLikeOverlay(e as unknown as Element, undefined, () => VIEW)).toBe(true);
+  it("B6【护栏】同上 → filter=all 时背景带 behindModal、模态内按钮不带", async () => {
+    const dom = page(`<div role="dialog" aria-modal="true" aria-label="Delete file" data-testid="modal"
+      data-rect="400,300" style="position:fixed;left:100px;top:100px;width:400px;height:300px;z-index:9999">
+      <button data-testid="m-ok">Delete</button>
+      <button data-testid="m-cancel">Cancel</button></div>${BACKGROUNDS}`);
+    const r = await runObserve(dom, { filter: "all" });
+    expect(isBehind(r.elements, "bg1")).toBe(true);
+    expect(isBehind(r.elements, "bg5")).toBe(true);
+    expect(isBehind(r.elements, "m-ok")).toBe(false);
+    expect(isBehind(r.elements, "m-cancel")).toBe(false);
   });
 
-  it("aria-modal=true 时 getBoundingClientRect 异常/未挂载不影响结果(短路在前)", () => {
-    const e = mockEl({ "aria-modal": "true" }, 0, 0);
-    // 即使宽高为 0,aria-modal=true 短路优先 → true
-    expect(isModalLikeOverlay(e as unknown as Element, undefined, () => VIEW)).toBe(true);
+  it("B7【护栏】显式模态(Tips)不被后置弱信号(Hint,仅 role=dialog)夺位,无论 DOM 序先后", async () => {
+    const tips = `<div role="dialog" aria-modal="true" aria-label="Tips" data-testid="tips" data-rect="400,300"
+      style="position:fixed;left:0;top:0;width:400px;height:300px;z-index:9999">
+      <button data-testid="t-ok">OK</button><button data-testid="t-cancel">Cancel</button></div>`;
+    const hint = `<div role="dialog" aria-label="Hint" data-testid="hint" data-rect="300,120"
+      style="position:fixed;left:0;top:400px;width:300px;height:120px;z-index:9998">
+      <button data-testid="h-ok">OK</button></div>`;
+    for (const html of [`${tips}${hint}`, `${hint}${tips}`]) {
+      const dom = page(`${html}<a href="/a" data-testid="bg1">One</a>`);
+      const def = await runObserve(dom, { filter: "interactive" });
+      expect(def.frames[0].modal).toEqual({ name: "Tips", role: "dialog", suppressed: 3 });
+      const all = await runObserve(dom, { filter: "all" });
+      expect(isBehind(all.elements, "h-ok")).toBe(true);
+      expect(isBehind(all.elements, "t-ok")).toBe(false);
+      expect(isBehind(all.elements, "t-cancel")).toBe(false);
+    }
+  });
+
+  it("B8【护栏】filter=all 时模态容器自身进入候选且不带 behindModal、模态内按钮不带、背景带", async () => {
+    const dom = page(`<div role="dialog" aria-modal="true" aria-label="Delete file" data-testid="modal"
+      data-rect="400,300" style="position:fixed;left:100px;top:100px;width:400px;height:300px;z-index:9999">
+      <button data-testid="m-ok">Delete</button></div>${BACKGROUNDS}`);
+    const r = await runObserve(dom, { filter: "all" });
+    expect(testIds(r.elements)).toEqual(expect.arrayContaining(["modal", "m-ok", "bg1"]));
+    expect(isBehind(r.elements, "modal")).toBe(false);
+    expect(isBehind(r.elements, "m-ok")).toBe(false);
+    expect(isBehind(r.elements, "bg1")).toBe(true);
+  });
+
+  it("B10【护栏】两个 aria-modal=true 嵌套 → 根取最后一个(顶层)", async () => {
+    const dom = page(`<div role="dialog" aria-modal="true" aria-label="Outer" data-testid="outer"
+      data-rect="800,600" style="position:fixed;left:0;top:0;width:800px;height:600px;z-index:9998">
+      <div role="dialog" aria-modal="true" aria-label="Inner" data-testid="inner"
+        data-rect="400,300" style="position:fixed;left:200px;top:100px;width:400px;height:300px;z-index:9999">
+        <button data-testid="i-ok">OK</button></div></div>
+      <a href="/a" data-testid="bg1">One</a>`);
+    const r = await runObserve(dom, { filter: "interactive" });
+    expect(r.frames[0].modal).toEqual({ name: "Inner", role: "dialog", suppressed: 2 });
+    // 只剩顶层(inner)子树:inner 容器 + 它的按钮;outer 容器与背景被抑制。
+    expect(testIds(r.elements).sort()).toEqual(["i-ok", "inner"]);
   });
 });

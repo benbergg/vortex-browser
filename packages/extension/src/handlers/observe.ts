@@ -895,30 +895,6 @@ export function isModalOverlayRoot(
 }
 
 /**
- * N0002 B002:多信号 modal 判定。isModalOverlayRoot(仅 aria-modal=true)是硬门,但漏掉
- *   1) role=dialog/alertdialog 但没标 aria-modal(老代码库常见,antd 老 Dialog / shadcn AlertDialog
- *      默认无 aria-modal,仅 role);
- *   2) 全屏 overlay(Element Plus `.el-overlay` 罩层)——挡 el-dialog 整屏,但 el-dialog 自身
- *      才有 role,罩层无任何 ARIA 信号,只能靠尺寸判断。
- * 三门按顺序:aria-modal 严格门 → role 语义门 → 覆盖门(全屏,>=80% 视口宽高)。
- * 覆盖门须配「含交互后代」,由 overlayRoots 收集阶段保证,本函数只判单元素尺寸不再查子元素。
- * inject func(scanOneFrame)内联同名逻辑,改一处须同步;本导出由 observe-modal-scope.test.ts 锁守护。
- * @author qingwa
- */
-export function isModalLikeOverlay(
-  el: Element,
-  getAttr: (e: Element, n: string) => string | null = (e, n) => e.getAttribute(n),
-  viewport: () => { w: number; h: number } = () => ({ w: innerWidth, h: innerHeight }),
-): boolean {
-  if (getAttr(el, "aria-modal") === "true") return true;
-  const role = (getAttr(el, "role") || "").trim().split(/\s+/)[0];
-  if (role === "dialog" || role === "alertdialog") return true;
-  const r = el.getBoundingClientRect();
-  const { w, h } = viewport();
-  return r.width >= w * 0.8 && r.height >= h * 0.8;
-}
-
-/**
  * N0002 B004:大页 candidate 遍历的时间预算早退。密集型 SPA(antd Pro / bytenew 工单详情)
  * 单帧可扫到 4000+ 候选,后续评估循环累加主线程耗时 → Tab 卡顿。
  * 修复:遍历带 max + budgetMs 双门控,max 命中或超时即停止收集。
@@ -998,39 +974,6 @@ export function selectActiveModal(
     if (isModalOverlayRoot(el, getAttr)) found = el;
   }
   return found;
-}
-
-/**
- * 运行时(inject func)实际用的多信号 active modal 选择——分层优先级:
- *   ① 优先 aria-modal=true 的最后一个(ARIA 权威信号,嵌套对话框取顶层);
- *   ② 无任何 aria-modal=true 时,才回退到 isModalLikeOverlay 多信号(role=dialog/
- *      alertdialog / 视口≥80% 覆盖)的最后一个,兜底 antd 老 Dialog / shadcn AlertDialog /
- *      Element Plus .el-overlay 罩层。
- *
- * 修复(2026-06-29 modal-scope bench live 实测):旧 inline 对 isModalLikeOverlay 命中者
- * 一律 last-wins、不区分信号强度 → 真模态(aria-modal=true "Tips")被 DOM 序靠后、仅
- * role=dialog 的伪模态("Hint")夺位,真模态反被裁剪抑制。分层后 aria-modal=true 权威优先。
- *
- * inject func(scanOneFrame)内联同名逻辑(__activeModal/__activeStrictModal),改一处须同步;
- * 本导出由 observe-modal-scope.test.ts 锁守护。
- * @author qingwa
- */
-export function selectActiveModalLike(
-  overlayRoots: Element[],
-  getAttr: (e: Element, n: string) => string | null = (e, n) => e.getAttribute(n),
-  viewport: () => { w: number; h: number } = () => ({ w: innerWidth, h: innerHeight }),
-): Element | null {
-  let strict: Element | null = null;
-  let like: Element | null = null;
-  for (const el of overlayRoots) {
-    if (getAttr(el, "aria-modal") === "true") {
-      strict = el;
-      like = el;
-    } else if (isModalLikeOverlay(el, getAttr, viewport)) {
-      like = el;
-    }
-  }
-  return strict ?? like;
 }
 
 /**
@@ -3524,33 +3467,17 @@ const INTERACTIVE_SELECTORS = [
         // 模态子树 + 发 # modal: meta;filter==='all' 时不裁剪、背景打 behindModal 标(Task 4)。
         // ⚠ inject func 第 5 形参名是 `filter`(非外层的 filterMode);误用 filterMode 会 ReferenceError。
         // ⚠ 内联副本:与模块级 selectActiveModal / scopeCandidatesToModal 同步(observe-modal-scope.test.ts 锁)。
-        // 多信号 active modal 选择内联副本(与模块级 selectActiveModalLike 同步,源码锁守护)。
-        // 分层优先级:aria-modal=true 是 ARIA 权威信号,优先于仅 role=dialog / 覆盖门的弱信号。
-        // ① __activeStrictModal:aria-modal=true 的最后一个(嵌套对话框取顶层);
-        // ② __activeLikeModal:isModalLikeOverlay 多信号的最后一个(兜底 antd 老 Dialog /
-        //    Element Plus .el-overlay 罩层 / shadcn AlertDialog,默认无 aria-modal)。
-        // 最终 __activeModal = strict ?? like —— 防真模态(aria-modal=true)被 DOM 序靠后、
-        // 仅 role=dialog 的伪模态夺位、反遭裁剪抑制(2026-06-29 modal-scope bench live 实测)。
+        // ⚠ 内联副本:与模块级 selectActiveModal 同步(observe-modal-scope.test.ts 源码锁)。
+        // 模态根只认 ARIA 权威信号 aria-modal="true"(作者显式声明的模态语义)。
+        // 弱信号(role=dialog/alertdialog、近满屏覆盖门)不再作为模态依据:
+        // 几何/结构只能识别布局画像,不能证明"背景被阻断"(OneTrust cookie 容器即
+        // role=dialog + 小尺寸 + fixed,几何上与真模态不可区分)。
+        // (模块级 selectActiveModalLike 已随本轮删除,原 :3527 的同步注释一并移除。)
         let __activeModal: Element | null = null;
-        let __activeStrictModal: Element | null = null;
-        let __activeLikeModal: Element | null = null;
+
         for (const el of overlayRoots) {
-          if (el.getAttribute("aria-modal") === "true") {
-            __activeStrictModal = el;
-            __activeLikeModal = el;
-            continue;
-          }
-          const __role = (el.getAttribute("role") || "").trim().split(/\s+/)[0];
-          if (__role === "dialog" || __role === "alertdialog") {
-            __activeLikeModal = el;
-            continue;
-          }
-          const __r = el.getBoundingClientRect();
-          if (__r.width >= innerWidth * 0.8 && __r.height >= innerHeight * 0.8) {
-            __activeLikeModal = el;
-          }
+          if (el.getAttribute("aria-modal") === "true") __activeModal = el;
         }
-        __activeModal = __activeStrictModal ?? __activeLikeModal;
         let __modalMeta: { name: string; role: string; suppressed: number } | null = null;
         // filter=all 逃生口:不裁剪,但记录模态根供元素装配时给背景打 behindModal 标。
         const __behindModalRoot: Element | null =
