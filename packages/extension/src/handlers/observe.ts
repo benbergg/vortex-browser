@@ -4721,19 +4721,37 @@ const INTERACTIVE_SELECTORS = [
             if (__oy2 !== "auto" && __oy2 !== "scroll") continue; // 确认裁剪滚动
             let __divRows = 0;
             let __divRowH = 0;
+            // 纵向跨度闸阈值(真源 blindspot-detect.ts 同值同写法):候选子项 top 跨度 ≤1px 视为同一排的并排部件。
+            const VERTICAL_SPAN_MIN_PX = 1;
             for (const __w of Array.from((__sc as HTMLElement).querySelectorAll("div"))) {
               if (Date.now() >= deadline) __vtxFail("TIMEOUT", "Observe deadline expired");
               const __kids = Array.from(__w.children);
               if (__kids.length < 3) continue;
-              const __heights = __kids.map((n) => {
+              const __rects = __kids.map((n) => {
                 if (Date.now() >= deadline) __vtxFail("TIMEOUT", "Observe deadline expired");
-                return n.getBoundingClientRect().height;
+                return n.getBoundingClientRect();
               });
+              const __heights = __rects.map((r) => r.height);
               const __sorted = [...__heights].sort((a, b) => a - b);
               const __median = __sorted[Math.floor(__sorted.length / 2)];
               if (__median < 4) continue;
-              const __inBand = __heights.filter((h) => h >= __median * 0.6 && h <= __median * 1.6).length;
-              if (__inBand >= 3 && __inBand >= __kids.length * 0.7 && __inBand > __divRows) {
+              let __inBand = 0;
+              let __minTop = Infinity;
+              let __maxTop = -Infinity;
+              for (let __i = 0; __i < __heights.length; __i++) {
+                const __h = __heights[__i];
+                if (__h < __median * 0.6 || __h > __median * 1.6) continue;
+                __inBand++;
+                const __t = __rects[__i].top;
+                if (__t < __minTop) __minTop = __t;
+                if (__t > __maxTop) __maxTop = __t;
+              }
+              if (__inBand < 3 || __inBand < __kids.length * 0.7) continue;
+              // 纵向跨度闸:渲染窗口的子项必须纵向排布(top 跨度 >1px)。同一排的并排部件
+              // (如 GitHub 文件树每行 div.PRIVATE_TreeView-item-container 内 3 个等高同 top 部件)
+              // 不是渲染窗口 → 排除该候选,避免把「3 个并排部件」当「3 行窗口」误报 virtual。
+              if (__maxTop - __minTop <= VERTICAL_SPAN_MIN_PX) continue;
+              if (__inBand > __divRows) {
                 __divRows = __inBand;
                 __divRowH = __median;
               }

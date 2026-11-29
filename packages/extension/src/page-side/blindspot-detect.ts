@@ -145,6 +145,8 @@ export function detectVirtualByScroll(
  * 非列表布局)挡在外面。等高列表方差为 0,median 即行高、band 全纳 → 与旧严格等高行为一致(无回归)。
  */
 export function detectDivVirtualScroller(scroller: HTMLElement): Blindspot | null {
+  // 纵向跨度闸阈值(inline 副本同值同写法):候选子项 top 跨度 ≤1px 视为同一排的并排部件。
+  const VERTICAL_SPAN_MIN_PX = 1;
   const sh = scroller.scrollHeight;
   const ch = scroller.clientHeight;
   if (ch <= 0 || sh < ch * 4) return null; // 廉价强滚动门(先于 getComputedStyle)
@@ -156,12 +158,28 @@ export function detectDivVirtualScroller(scroller: HTMLElement): Blindspot | nul
   for (const w of Array.from(scroller.querySelectorAll("div"))) {
     const kids = Array.from(w.children);
     if (kids.length < 3) continue;
-    const heights = kids.map((n) => n.getBoundingClientRect().height);
+    const rects = kids.map((n) => n.getBoundingClientRect());
+    const heights = rects.map((r) => r.height);
     const sorted = [...heights].sort((a, b) => a - b);
     const median = sorted[Math.floor(sorted.length / 2)];
     if (median < 4) continue;
-    const inBand = heights.filter((h) => h >= median * 0.6 && h <= median * 1.6).length;
-    if (inBand >= 3 && inBand >= kids.length * 0.7 && inBand > bestRows) {
+    let inBand = 0;
+    let minTop = Infinity;
+    let maxTop = -Infinity;
+    for (let i = 0; i < heights.length; i++) {
+      const h = heights[i];
+      if (h < median * 0.6 || h > median * 1.6) continue;
+      inBand++;
+      const t = rects[i].top;
+      if (t < minTop) minTop = t;
+      if (t > maxTop) maxTop = t;
+    }
+    if (inBand < 3 || inBand < kids.length * 0.7) continue;
+    // 纵向跨度闸:渲染窗口的子项必须纵向排布(top 跨度 >1px)。同一排的并排部件
+    // (如 GitHub 文件树每行 div.PRIVATE_TreeView-item-container 内 3 个等高同 top 部件)
+    // 不是渲染窗口 → 排除该候选,避免把「3 个并排部件」当「3 行窗口」误报 virtual。
+    if (maxTop - minTop <= VERTICAL_SPAN_MIN_PX) continue;
+    if (inBand > bestRows) {
       bestRows = inBand;
       bestRowH = median;
     }
