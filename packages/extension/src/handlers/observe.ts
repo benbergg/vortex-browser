@@ -3614,7 +3614,17 @@ const INTERACTIVE_SELECTORS = [
             continue;
           }
           const rect = htmlEl.getBoundingClientRect();
-          if (rect.width === 0 || rect.height === 0) continue;
+          const zeroBox = rect.width === 0 || rect.height === 0;
+          if (zeroBox) {
+            const role = getRole(htmlEl);
+            if ((role !== "list" && role !== "listitem") || !Array.from(htmlEl.children).some((child) => {
+              const childRect = child.getBoundingClientRect();
+              const visibility = getComputedStyle(child).visibility;
+              return childRect.width > 0 && childRect.height > 0 &&
+                visibility !== "hidden" && visibility !== "collapse" &&
+                (typeof child.checkVisibility !== "function" || child.checkVisibility());
+            })) continue;
+          }
 
           // inert 子树:`inert` 属性(及其继承)让整个子树非交互——浏览器禁止
           // 点击/聚焦,并从无障碍树移除。典型用于模态背景、关闭态抽屉、loading
