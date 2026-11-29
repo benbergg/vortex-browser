@@ -211,3 +211,59 @@ URL: u
     expect(p.rows[0].bbox).toEqual([1, 2, 3, 4]);
   });
 });
+
+// ── 名称截断标记 [VORTEX_TRUNCATED ...]（R5，observe-render 不再静默截断到 80 字符）──
+// observe-render 现在在「既有元数据之后、bbox 之前」插入
+//   [VORTEX_TRUNCATED field=name original=<O> kept=<K> hidden=<H> unit=codePoints]
+// 标记含大写与空格 ⇒ flag 正则（只认 [a-z:=] / [a-z:]）不认它 ⇒ 不污染 ObserveRow.flags。
+
+describe("parseObserveSnapshot — 名称截断标记兼容(R5)", () => {
+  const MARK = "[VORTEX_TRUNCATED field=name original=100 kept=80 hidden=20 unit=codePoints]";
+  const NAME80 = "A".repeat(80);
+
+  it("树格式：标记不进 flags、name 解码后是原名前缀、bbox 仍解析", () => {
+    const text = `SnapshotId: s
+URL: u
+
+- link "${NAME80}" [ref=@h:e0] ${MARK} bbox=[1,2,3,4]`;
+    const p = parseObserveSnapshot(text);
+    expect(p.rows).toHaveLength(1);
+    expect(p.rows[0].name).toBe(NAME80);
+    expect(p.rows[0].flags).toEqual([]);
+    expect(p.rows[0].bbox).toEqual([1, 2, 3, 4]);
+  });
+
+  it("树格式：既有 flags 不被标记挤掉", () => {
+    const text = `SnapshotId: s
+URL: u
+
+- button "${NAME80}" [ref=@h:e0] [checked] [expanded] ${MARK} bbox=[1,2,3,4]`;
+    const p = parseObserveSnapshot(text);
+    expect(p.rows).toHaveLength(1);
+    expect(p.rows[0].flags).toEqual(["checked", "expanded"]);
+    expect(p.rows[0].bbox).toEqual([1, 2, 3, 4]);
+  });
+
+  it("扁平格式：标记不进 flags、name 与 bbox 仍解析", () => {
+    const text = `SnapshotId: s
+URL: u
+
+@e0 [link] "${NAME80}" ${MARK} bbox=[1,2,3,4]`;
+    const p = parseObserveSnapshot(text);
+    expect(p.rows).toHaveLength(1);
+    expect(p.rows[0].name).toBe(NAME80);
+    expect(p.rows[0].flags).toEqual([]);
+    expect(p.rows[0].bbox).toEqual([1, 2, 3, 4]);
+  });
+
+  it("扁平格式：既有 flags 紧跟 name 时仍被解析", () => {
+    const text = `SnapshotId: s
+URL: u
+
+@e0 [button] "${NAME80}" [checked] ${MARK}`;
+    const p = parseObserveSnapshot(text);
+    expect(p.rows).toHaveLength(1);
+    expect(p.rows[0].flags).toEqual(["checked"]);
+    expect(p.rows[0].bbox).toBeNull();
+  });
+});

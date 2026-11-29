@@ -298,8 +298,86 @@ function stateFlags(state?: CompactElement["state"]): string {
   return flags.length ? " " + flags.map((f) => `[${f}]`).join(" ") : "";
 }
 
-function escapeName(s: string): string {
-  return s.replace(/\r?\n/g, " ").replace(/"/g, '\\"').slice(0, 80);
+/** 名称渲染预算：转义后载荷的 UTF-16 code unit 上限（沿用旧 .slice(0,80) 口径）。 */
+const NAME_BUDGET_UNITS = 80;
+
+/** 名称渲染结果：quoted=进引号的转义载荷；marker=截断标记（只有真藏了内容才有）。 */
+interface NameSegment {
+  quoted: string;
+  original: number;
+  kept: number;
+  hidden: number;
+  marker: string;
+}
+
+/** 只转义双引号：真实解析器只把 \" 还原成 " ，不还原 \\ 。 */
+function escapeCp(cp: string): string {
+  return cp === '"' ? '\\"' : cp;
+}
+
+/**
+ * 去掉会让载荷"吃掉收尾引号"的尾巴。
+ * 载荷尾部若出现奇数个反斜杠、或末尾的转义引号被前一反斜杠配对吃掉，
+ * 真实 parser 会把收尾引号当成转义内容 → 整行丢失。
+ */
+function trimUnsafeTail(cps: string[]): string[] {
+  const out = cps.slice();
+  if (out.length > 0 && out[out.length - 1] === '"') {
+    let k = 0;
+    for (let i = out.length - 2; i >= 0 && out[i] === "\\"; i--) k++;
+    if (k % 2 === 1) {
+      out.pop();
+      let r = 0;
+      for (let i = out.length - 1; i >= 0 && out[i] === "\\"; i--) r++;
+      if (r % 2 === 1) out.pop();
+    }
+    return out;
+  }
+  let r = 0;
+  for (let i = out.length - 1; i >= 0 && out[i] === "\\"; i--) r++;
+  if (r % 2 === 1) out.pop();
+  return out;
+}
+
+/**
+ * 渲染可访问名：按「转义后的 UTF-16 载荷成本」取码点前缀 + 尾部安全处理 + 截断标记。
+ *
+ * 旧实现是无条件 `.slice(0,80)`：静默丢内容（agent 无从知道名字被截过），
+ * 且切片可能落在转义对中间 → 整行被解析器丢掉。现在三件事都补齐：
+ * ① 按预算（而非字符数）取**码点**前缀，代理对不会被切开；
+ * ② 尾部不安全时去掉末尾码点，绝不让载荷吃掉收尾引号；
+ * ③ hidden>0 时在行上打 [VORTEX_TRUNCATED ...] 标记，original/kept/hidden 三个数都写明。
+ */
+function splitName(raw: string, budget: number = NAME_BUDGET_UNITS): NameSegment {
+  // ① 既有规范化（语义与旧 escapeName 完全一致）
+  const normalized = raw.replace(/\r?\n/g, " ");
+  const cps = [...normalized];
+  const original = cps.length;
+  // ② 转义成本：每个码点占 cp.length 个 UTF-16 units；双引号额外 1 unit
+  const cost = (cp: string): number => cp.length + (cp === '"' ? 1 : 0);
+  // ③ 取「最长的原始码点前缀」，使其转义后载荷 ≤ 预算
+  let kept = cps.slice();
+  let units = cps.reduce((n, cp) => n + cost(cp), 0);
+  if (units > budget) {
+    kept = [];
+    units = 0;
+    for (const cp of cps) {
+      const c = cost(cp);
+      if (units + c > budget) break;
+      units += c;
+      kept.push(cp);
+    }
+  }
+  // ④ 尾部安全：末尾反斜杠奇数 → 去掉；末尾引号被前一奇数反斜杠配对吃掉 → 去掉引号并再看反斜杠
+  kept = trimUnsafeTail(kept);
+  // ⑤ 转义 + 计数 + 标记（触发条件统一 hidden > 0）
+  const quoted = kept.map(escapeCp).join("");
+  const hidden = original - kept.length;
+  const marker =
+    hidden > 0
+      ? ` [VORTEX_TRUNCATED field=name original=${original} kept=${kept.length} hidden=${hidden} unit=codePoints]`
+      : "";
+  return { quoted, original, kept: kept.length, hidden, marker };
 }
 
 /**
@@ -474,8 +552,11 @@ function hoverRevealSummary(frames?: CompactFrame[]): string | null {
     if (f.hoverControlsUnavailable === "target-scope") parts.push(`hover reveal unavailable for target scope${f.frameId !== 0 ? ` (frame ${f.frameId})` : ""}`);
     for (const p of f.hoverControls ?? []) {
       const fr = f.frameId !== 0 ? ` (frame ${f.frameId})` : "";
-      const label = p.controlName ? `"${escapeName(p.controlName)}"` : p.controlTag;
-      const trigger = p.triggerText ? `"${escapeName(p.triggerText)}"` : p.triggerSelector;
+      // 名称超预算时标记放在引号外侧（引号内仍是可解析的 quoted 串）。
+      const cns = p.controlName ? splitName(p.controlName) : null;
+      const tns = p.triggerText ? splitName(p.triggerText) : null;
+      const label = cns ? `"${cns.quoted}"${cns.marker}` : p.controlTag;
+      const trigger = tns ? `"${tns.quoted}"${tns.marker}` : p.triggerSelector;
       parts.push(`${label} may appear on hovering ${trigger} → act on ${p.controlSelector}${fr}`);
     }
   }
@@ -556,7 +637,10 @@ export function renderObserveCompact(
 
   let offScreenCount = 0;
   for (const el of data.elements) {
-    const name = el.name ? ` "${escapeName(el.name)}"` : "";
+    const ns = el.name ? splitName(el.name) : null;
+    const name = ns ? ` "${ns.quoted}"` : "";
+    // 截断标记：既有元数据之后、bbox 之前（bbox 恒为末尾数据段，标记不能插它后面）。
+    const trunc = ns ? ns.marker : "";
     // Issue #21 — bbox segment is opt-in AND only present when the
     // handler already attached el.bbox (i.e. element passed the
     // in-viewport / non-zero-area gate in T4). Drop the segment silently
@@ -594,7 +678,7 @@ export function renderObserveCompact(
     const newPrefix = isNew ? "* " : "";
 
     lines.push(
-      `${newPrefix}${refOf(el, snapshotHash)} [${el.role}]${name}${lm}${lv}${stateFlags(el.state)}${comp}${valueSeg}${valueMinSeg}${valueMaxSeg}${keyshortcutsSeg}${dupCtxSeg}${offscreenSeg}${el.semanticSource ? ` [source=${el.semanticSource}]` : ""}${blindspotTag(el.blindspot)}${el.behindModal ? " [behind-modal]" : ""}${bboxSeg}`,
+      `${newPrefix}${refOf(el, snapshotHash)} [${el.role}]${name}${lm}${lv}${stateFlags(el.state)}${comp}${valueSeg}${valueMinSeg}${valueMaxSeg}${keyshortcutsSeg}${dupCtxSeg}${offscreenSeg}${el.semanticSource ? ` [source=${el.semanticSource}]` : ""}${blindspotTag(el.blindspot)}${el.behindModal ? " [behind-modal]" : ""}${trunc}${bboxSeg}`,
     );
   }
 
@@ -706,7 +790,10 @@ export function renderObserveTree(
     // self-loop(parentIndex===index) 已在建树阶段提升为根。严格 parentIndex<index 由收集侧保证。
     visited.add(e.index);
     const indent = "  ".repeat(depth);
-    const name = e.name ? ` "${escapeName(e.name)}"` : "";
+    const ns = e.name ? splitName(e.name) : null;
+    const name = ns ? ` "${ns.quoted}"` : "";
+    // 截断标记：既有元数据之后、bbox 之前（bbox 恒为末尾数据段，标记不能插它后面）。
+    const trunc = ns ? ns.marker : "";
     const ref = ` [ref=${refOf(e, snapshotHash)}]`;
     const cursor = e.reactClickable ? " [cursor=pointer]" : "";
     // CDP getEventListeners 真值信号：[listener] 标记区分「真有 JS 监听器」vs「仅 cursor 启发」。
@@ -760,7 +847,7 @@ export function renderObserveTree(
     const isNew = prevKeys !== null && !prevKeys.has(buildElementKey(e));
     const newPrefix = isNew ? "* " : "";
     lines.push(
-      `${indent}${newPrefix}- ${e.role}${name}${ref}${lm}${lv}${stateFlags(e.state)}${weak}${cursor}${listener}${dropzone}${draggable}${valueSeg}${valueMinSeg}${valueMaxSeg}${keyshortcutsSeg}${comp}${err}${ctrl}${desc}${dupCtx}${offscreenSeg}${e.semanticSource ? ` [source=${e.semanticSource}]` : ""}${blindspotTag(e.blindspot)}${e.behindModal ? " [behind-modal]" : ""}${bboxSeg}${hasChildren ? ":" : ""}`,
+      `${indent}${newPrefix}- ${e.role}${name}${ref}${lm}${lv}${stateFlags(e.state)}${weak}${cursor}${listener}${dropzone}${draggable}${valueSeg}${valueMinSeg}${valueMaxSeg}${keyshortcutsSeg}${comp}${err}${ctrl}${desc}${dupCtx}${offscreenSeg}${e.semanticSource ? ` [source=${e.semanticSource}]` : ""}${blindspotTag(e.blindspot)}${e.behindModal ? " [behind-modal]" : ""}${trunc}${bboxSeg}${hasChildren ? ":" : ""}`,
     );
     if (hasUrl) lines.push(`${indent}  - /url: ${e.href}`);
     for (const k of kids) emit(k, depth + 1);
