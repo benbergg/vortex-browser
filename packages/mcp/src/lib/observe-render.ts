@@ -7,7 +7,7 @@ export interface CompactElement {
   tag: string;
   role: string;
   name: string;
-  state?: { checked?: boolean | "mixed"; selected?: boolean; active?: boolean; disabled?: boolean; required?: boolean; expanded?: boolean; current?: boolean; invalid?: boolean; sort?: "ascending" | "descending" | "none"; haspopup?: string; readonly?: boolean; /** aria-level,树形/标题层级(0=outermost)。@since N0002 B001 */ level?: number; /** aria-autocomplete=list/both/none/inline, combobox 自动补全语义。@since R1 B003 */ autocomplete?: "list" | "both" | "none" | "inline"; /** aria-pressed=true, toggle button 标准状态(与 [active] 不同源)。@since R1 B004 */ pressed?: boolean };
+  state?: { live?: "polite" | "assertive" | "off"; atomic?: boolean; relevant?: string; checked?: boolean | "mixed"; selected?: boolean; active?: boolean; disabled?: boolean; required?: boolean; expanded?: boolean; current?: boolean; invalid?: boolean; sort?: "ascending" | "descending" | "none"; haspopup?: string; readonly?: boolean; /** aria-level,树形/标题层级(0=outermost)。@since N0002 B001 */ level?: number; /** aria-autocomplete=list/both/none/inline, combobox 自动补全语义。@since R1 B003 */ autocomplete?: "list" | "both" | "none" | "inline"; /** aria-pressed=true, toggle button 标准状态(与 [active] 不同源)。@since R1 B004 */ pressed?: boolean };
   // 值域控件(slider/spinbutton/progressbar/meter 等)的当前值,如 "30" / "30/100"。
   valueNow?: string;
   // 值域控件 min/max。@since N0002 B006 — 即 valuetext=now 场景也输出。
@@ -295,6 +295,9 @@ function stateFlags(state?: CompactElement["state"]): string {
   if (state.haspopup) flags.push(`haspopup:${state.haspopup}`);
   // aria-level:树形结构(tree/treeitem)与 heading 的层级数字。!=null 保留 0(outermost 合法值)。
   if (state.level != null) flags.push(`level=${state.level}`);
+  if (state.live !== undefined) flags.push(`live=${state.live}`);
+  if (state.atomic !== undefined) flags.push(`atomic=${state.atomic}`);
+  if (state.relevant !== undefined) flags.push(`relevant=${state.relevant}`);
   return flags.length ? " " + flags.map((f) => `[${f}]`).join(" ") : "";
 }
 

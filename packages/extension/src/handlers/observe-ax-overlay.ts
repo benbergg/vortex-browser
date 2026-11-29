@@ -110,7 +110,7 @@ export function computeAXOverlay(
     out.nameSource = nameSourceOf(node.name?.sources);
   }
 
-  const state: NonNullable<AXOverlayInfo["state"]> = {};
+  const state = liveState(node);
   // CDP checked 是 tristate:value 为字符串 "true"/"false"/"mixed"(亦可能布尔 true)。
   // 旧判据 `checked !== false` 只排除布尔 false,放过字符串 "false" → state.checked="false"
   // (truthy)→ 渲染层误发 [checked]。Radix/Ant/MUI 风格 role=radio/checkbox 未选中项全
@@ -385,6 +385,21 @@ export function applyOverlay(
     const compound = extractCompound(node, axByNodeId);
     if (compound) { el.compound = compound; el.semanticSource = "ax"; }
   }
+}
+
+function liveState(node: CDPAXNode): NonNullable<AXOverlayInfo["state"]> {
+  const state: NonNullable<AXOverlayInfo["state"]> = {};
+  const live = getProp(node, "live");
+  if (live === "polite" || live === "assertive" || live === "off") state.live = live;
+  const atomic = getProp(node, "atomic");
+  if (typeof atomic === "boolean") state.atomic = atomic;
+  const relevant = getProp(node, "relevant");
+  if (typeof relevant === "string") {
+    const tokens = relevant.trim().split(/\s+/);
+    if (tokens.length === 1 && tokens[0] === "all") state.relevant = "all";
+    else if (tokens.every((token) => token === "additions" || token === "removals" || token === "text")) state.relevant = tokens.join(" ");
+  }
+  return state;
 }
 
 const COMPOUND_TRIGGER_ROLES = new Set(["combobox", "listbox", "select", "slider", "spinbutton"]);

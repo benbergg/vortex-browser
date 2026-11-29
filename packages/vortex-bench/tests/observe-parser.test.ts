@@ -16,6 +16,16 @@ Viewport: 1280x720, scrollY=0/2000
 # frame 1 offset=[40,400]`;
 
 describe("parseObserveSnapshot", () => {
+  it.each([
+    '- button "x" [ref=@e0] [checked] [live=polite] [atomic=false] [relevant=additions text] [cursor=pointer] [listener] bbox=[1,2,3,4]',
+    '@e0 [button] "x" [checked] [live=polite] [atomic=false] [relevant=additions text] [listener] bbox=[1,2,3,4]',
+  ])("preserves following flags after live attributes: %s", line => {
+    const row = parseObserveSnapshot(line).rows[0];
+    expect(row.flags).toContain("checked");
+    expect(row.flags).toContain("listener");
+    expect(row.flags).not.toContain("live");
+    expect(row.bbox).toEqual([1,2,3,4]);
+  });
   it("解析头部 snapshotId / url / viewport", () => {
     const p = parseObserveSnapshot(SAMPLE);
     expect(p.header.snapshotId).toBe("snap-abc");

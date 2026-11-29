@@ -12,7 +12,7 @@ import type { ObserveRow, ObserveHeader, ParsedObserve } from "../scan-types.js"
 // value=/bbox=,遇 compound=(...) 等中间段整行失配被静默丢(native-form file/range input 假
 // recall-miss,2026-06-22 FullCalendar/native-form dogfood)。
 const TREE_ROW_RE =
-  /^(\s*)-\s+(\S+)(?:\s+"((?:\\.|[^"\\])*)")?\s+\[ref=(@[\w:]+)\]((?:\s+\[[a-z:=]+\])*).*?(?:\s+bbox=\[(\d+),(\d+),(\d+),(\d+)\])?\s*:?\s*$/;
+  /^(\s*)-\s+(\S+)(?:\s+"((?:\\.|[^"\\])*)")?\s+\[ref=(@[\w:]+)\]((?:\s+\[(?:[a-z:=]+|relevant=[a-z ]+)\])*).*?(?:\s+bbox=\[(\d+),(\d+),(\d+),(\d+)\])?\s*:?\s*$/;
 
 // ── 旧扁平格式（向后兼容）──────────────────────────────────────────────────
 // 元素行: @<ref> [<role>] "<name>"? (<flags>)* (…中间段…)? (bbox=[..])?
@@ -20,7 +20,7 @@ const TREE_ROW_RE =
 // 旧 [a-z]+ 不含冒号会让整行失配被静默丢（2026-06-02 AC，同 value= 段教训）。
 // 中间段(value=/compound=(...)/desc= 等)同树格式由惰性 .*? 跳过,只保 bbox= 末尾捕获。
 const FLAT_ROW_RE =
-  /^(@[\w:]+)\s+\[([^\]]+)\](?:\s+"((?:\\.|[^"\\])*)")?((?:\s+\[[a-z:]+\])*).*?(?:\s+bbox=\[(\d+),(\d+),(\d+),(\d+)\])?\s*$/;
+  /^(@[\w:]+)\s+\[([^\]]+)\](?:\s+"((?:\\.|[^"\\])*)")?((?:\s+\[(?:[a-z:=]+|relevant=[a-z ]+)\])*).*?(?:\s+bbox=\[(\d+),(\d+),(\d+),(\d+)\])?\s*$/;
 
 // flag 匹配（树格式：含 = 符，如 cursor=pointer；扁平格式：仅含 a-z:）
 const FLAG_RE_TREE = /\[([a-z:=]+)\]/g;

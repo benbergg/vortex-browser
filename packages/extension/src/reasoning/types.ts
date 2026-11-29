@@ -99,6 +99,9 @@ export interface AXOverlayInfo {
     modal?: boolean;
     /** AX properties.level:heading/listitem/treeitem 的层级数字(整数 ≥ 1)。@since R6 */
     level?: number;
+    live?: "polite" | "assertive" | "off";
+    atomic?: boolean;
+    relevant?: string;
   };
   valueNow?: string;
   controls?: number[];      // 目标 backendDOMNodeId(后续 remap 到 index)
