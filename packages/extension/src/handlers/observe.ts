@@ -2431,7 +2431,7 @@ const INTERACTIVE_SELECTORS = [
           invalid?: boolean;
             sort?: "ascending" | "descending" | "none";
             haspopup?: string;
-            /** aria-level, tree/heading 层级数字 (0=outermost 合法值). N0002 B001. */
+            /** aria-level 优先, AX properties.level 兜底(仅 AX 新增值, 整数 ≥ 1). N0002 B001 / R6. */
             level?: number;
             /** aria-autocomplete=list/both/none/inline, combobox 自动补全语义. R1 B003. */
             autocomplete?: "list" | "both" | "none" | "inline";
@@ -2635,7 +2635,7 @@ const INTERACTIVE_SELECTORS = [
           }
           // aria-level: tree/treeitem/heading 层级数字。CDP AX tree properties.level
           // 反映原生 ARIA 树深度。Element Plus / antd Tree 树形组件忘记在 DOM 上写
-          // aria-level 时, observe 拿不到, agent 无法判断节点深度 + 多层缩进难分辨。
+          // aria-level 时, page-side 拿不到; 此处无 aria-level 时由 AX 覆盖层兜底。
           // !isNaN 守护:非数字字符串("3.5"/"abc") 拒绝。0 是合法值(outermost),保留。
           // 仅查自身——aria-level 按 ARIA 惯例落在角色元素自身,上溯会把父级层数错配。
           const ariaLevel = el.getAttribute("aria-level");

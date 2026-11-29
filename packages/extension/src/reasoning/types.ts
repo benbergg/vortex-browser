@@ -94,6 +94,8 @@ export interface AXOverlayInfo {
     focusable?: boolean;
     /** AX modal=true:该对话框为模态。@since R7 */
     modal?: boolean;
+    /** AX properties.level:heading/listitem/treeitem 的层级数字(整数 ≥ 1)。@since R6 */
+    level?: number;
   };
   valueNow?: string;
   controls?: number[];      // 目标 backendDOMNodeId(后续 remap 到 index)

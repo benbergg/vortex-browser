@@ -11,6 +11,10 @@ export const GENERIC_ROLES = new Set([
   "generic", "none", "presentation", "", "text", "InlineTextBox", "LabelText",
 ]);
 
+// WAI-ARIA 1.2 aria-level:Used in Roles: heading/listitem/row,Inherits into Roles: treeitem。
+// row 本轮不纳入实现(范围限制)。
+const LEVEL_ROLES = new Set(["heading", "listitem", "treeitem"]);
+
 function getProp(n: CDPAXNode, name: string): unknown {
   return n.properties?.find((p) => p.name === name)?.value?.value;
 }
@@ -91,6 +95,7 @@ function isGlyphName(name: string): boolean {
 export function computeAXOverlay(
   el: { backendId: number; role: string; name: string; heuristicInteractive?: boolean },
   node: CDPAXNode,
+  opts?: { adoptAxRole?: boolean },
 ): AXOverlayInfo {
   const out: AXOverlayInfo = {};
   const axRole = node.role?.value ?? "";
@@ -157,6 +162,21 @@ export function computeAXOverlay(
   if (getProp(node, "focused") === true) state.focused = true;
   if (getProp(node, "focusable") === true) state.focusable = true;
   if (getProp(node, "modal") === true) state.modal = true;
+  // R6: AX properties.level → state.level(aria-level 语义值)。
+  // 只在最终保留角色命中 LEVEL_ROLES(heading/listitem/treeitem)时补值;
+  // 值必须是合法整数 ≥ 1(AX 侧 0/负数/小数/非数字一律不写,DOM 侧 0=outermost 保留)。
+  // finalRole:adoptAxRole=false(masked / treeToggle)时以 DOM 角色为准。
+  const rawLevel = getProp(node, "level");
+  const finalRole = opts?.adoptAxRole === false ? el.role : (out.role ?? el.role);
+  if (
+    LEVEL_ROLES.has(finalRole) &&
+    typeof rawLevel === "number" &&
+    Number.isFinite(rawLevel) &&
+    Number.isInteger(rawLevel) &&
+    rawLevel >= 1
+  ) {
+    state.level = rawLevel;
+  }
   if (Object.keys(state).length > 0) out.state = state;
 
   const valuetext = getProp(node, "valuetext");
@@ -278,6 +298,19 @@ export interface OverlayableElement {
 }
 
 /**
+ * DOM 派生的 level 优先于 AX:page-side 的 aria-level / treeitem 嵌套层级已在 DOM 通道定稿,
+ * AX 不得覆盖(否则 treeitem 既有行为漂移)。仅作用于 level 键,其余 state 仍按 AX 覆盖。
+ */
+function mergeState(
+  dom: Record<string, unknown> | undefined,
+  ax: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const merged = { ...(dom ?? {}), ...(ax ?? {}) };
+  if (dom && dom.level !== undefined) merged.level = dom.level;
+  return merged;
+}
+
+/**
  * 对主 frame 已扫元素原地应用 AX 覆盖。
  * indexToBackend: data-vtx-ax 下标→backendDOMNodeId; axByBackend: backendId→CDPAXNode;
  * axByNodeId: nodeId→CDPAXNode(compound 子树)。controls/owns 的 backendId 就地 remap 成
@@ -298,9 +331,13 @@ export function applyOverlay(
     const node = backendId !== undefined ? axByBackend.get(backendId) : undefined;
     if (!node) { el.nameSource = "heuristic"; continue; }
     if (el.maskedContent) {
-      const state = computeAXOverlay({ backendId: backendId!, role: el.role, name: el.name }, node).state;
+      const state = computeAXOverlay(
+        { backendId: backendId!, role: el.role, name: el.name },
+        node,
+        { adoptAxRole: false },
+      ).state;
       if (state) {
-        el.state = { ...(el.state ?? {}), ...state };
+        el.state = mergeState(el.state, state);
         el.semanticSource = "ax";
       }
       continue;
@@ -308,6 +345,7 @@ export function applyOverlay(
     const ov = computeAXOverlay(
       { backendId: backendId!, role: el.role, name: el.name, heuristicInteractive: el.reactClickable === true },
       node,
+      { adoptAxRole: !el.treeToggle },
     );
     // tree 展开/折叠 toggle:保留 page-side 的 role=button/name=expand|collapse,
     // 不被 CDP AX 的 presentational caret(role=img/name="caret-down")覆盖(R25)。
@@ -315,7 +353,7 @@ export function applyOverlay(
     if (ov.role && !el.treeToggle) el.role = ov.role;
     if (ov.name && !el.treeToggle) el.name = ov.name;
     el.nameSource = ov.nameSource ?? "heuristic";
-    if (ov.state) el.state = { ...(el.state ?? {}), ...ov.state };
+    if (ov.state) el.state = mergeState(el.state, ov.state);
     if (ov.valueNow !== undefined) el.valueNow = ov.valueNow;
     if (ov.controls) {
       // R4 B012 修复:AX 路径设的 controls 必须用 B008 形状 [{index:N}],而非纯
