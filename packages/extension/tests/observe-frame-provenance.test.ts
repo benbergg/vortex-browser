@@ -170,7 +170,7 @@ describe("frame metadata and evidence", () => {
       { role: "button", name: "DOM only", semanticSource: "dom", nameSource: "aria-label" },
       { role: "div", name: "inferred", semanticSource: "heuristic" },
     ];
-    applyOverlay(elements, new Map([[0, 100]]), new Map([[100, { nodeId: "ax-1", role: { value: "button" }, name: { value: "AX name", sources: [{ type: "attribute", attribute: "aria-label" }] } }]]), new Map());
+    applyOverlay(elements, new Map([[0, 100]]), new Map([[100, { nodeId: "ax-1", role: { value: "button" }, name: { value: "AX name", sources: [{ type: "attribute", attribute: "aria-label", value: { value: "AX name" } }] } }]]), new Map());
     expect(elements.map((e) => e.semanticSource)).toEqual(["ax", "dom", "heuristic"]);
     expect(elements[0].name).toBe("AX name");
     expect(elements[0].nameSource).toBe("aria-label");

@@ -8,7 +8,7 @@ describe("computeAXOverlay", () => {
   it("AX 命中:覆盖 role/name,state checked=mixed,标 nameSource", () => {
     const node = ax({
       role: { value: "checkbox" },
-      name: { value: "全选", sources: [{ type: "attribute", attribute: "aria-label" }] },
+      name: { value: "全选", sources: [{ type: "attribute", attribute: "aria-label", value: { value: "全选" } }] },
       properties: [{ name: "checked", value: { value: "mixed" } }],
     });
     const r = computeAXOverlay({ backendId: 10, role: "div", name: "" }, node);
@@ -63,7 +63,7 @@ describe("computeAXOverlay", () => {
   it("nameSource=placeholder 兜底名标弱名来源", () => {
     const node = ax({
       role: { value: "textbox" },
-      name: { value: "请输入", sources: [{ type: "placeholder" }] },
+      name: { value: "请输入", sources: [{ type: "placeholder", attribute: "placeholder", value: { value: "请输入" } }] },
     });
     const r = computeAXOverlay({ backendId: 12, role: "textbox", name: "请输入" }, node);
     expect(r.nameSource).toBe("placeholder");
@@ -250,6 +250,48 @@ describe("computeAXOverlay", () => {
     });
     const r = computeAXOverlay({ backendId: 62, role: "button", name: "Plain" }, node);
     expect(r.state?.pressed).toBeUndefined();
+  });
+});
+
+describe("AX name source provenance", () => {
+  const value = { value: "Name" };
+  const emptyRef = { type: "relatedElement", attribute: "aria-labelledby" };
+  const aria = { type: "attribute", attribute: "aria-label", value };
+  it.each([
+    ["empty reference", [emptyRef, aria], "aria-label"],
+    ["invalid reference", [{ ...emptyRef, invalid: true, value }, aria], "aria-label"],
+    ["superseded reference", [{ ...emptyRef, superseded: true, value }, aria], "aria-label"],
+    ["referenced wins", [{ ...emptyRef, value }, { ...aria, superseded: true }], "aria-labelledby"],
+    ["label for", [emptyRef, { type: "relatedElement", nativeSource: "labelfor", value }], "label"],
+    ["wrapped label", [emptyRef, { type: "relatedElement", nativeSource: "labelwrapped", value }], "label"],
+    ["contents", [emptyRef, { type: "contents", value }], "contents"],
+    ["title", [emptyRef, { type: "attribute", attribute: "title", value }], "title"],
+    ["placeholder", [emptyRef, { type: "placeholder", attribute: "placeholder", value }], "placeholder"],
+    ["missing value", [emptyRef], undefined],
+    ["unknown", [{ type: "attribute", attribute: "unknown", value }], undefined],
+    ["ambiguous", [aria, { type: "contents", value }], undefined],
+    ["missing sources", [], undefined],
+  ])("%s", (_case, sources, expected) => {
+    const result = computeAXOverlay({ backendId: 1, role: "button", name: "old" }, ax({
+      role: { value: "button" }, name: { value: "Name", sources: sources as any },
+    }));
+    expect(result.name).toBe("Name");
+    expect(result.nameSource).toBe(expected);
+  });
+  it("aria-placeholder CDP source preserves the name and is a placeholder", () => {
+    const elements = [{ role: "textbox", name: "old", nameSource: "heuristic" }];
+    const source = { type: "placeholder", attribute: "aria-placeholder", value: { type: "computedString", value: "ARIA placeholder" } };
+    const node = ax({
+      role: { value: "textbox" }, name: { value: "ARIA placeholder", sources: [source] },
+    });
+    applyOverlay(elements, new Map([[0, 1]]), new Map([[1, node]]), new Map());
+    expect(elements[0].name).toBe("ARIA placeholder");
+    expect(elements[0].nameSource).toBe("placeholder");
+  });
+  it("tree toggle retains its name without taking the AX name source", () => {
+    const elements = [{ role: "button", name: "expand", treeToggle: true }];
+    applyOverlay(elements, new Map([[0, 1]]), new Map([[1, ax({ name: { value: "Name", sources: [aria] } })]]), new Map());
+    expect(elements[0]).toMatchObject({ name: "expand", nameSource: "heuristic" });
   });
 });
 

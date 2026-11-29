@@ -44,7 +44,7 @@ describe("observe semantic provenance", () => {
     const debuggerMgr = {
       enableDomain: vi.fn().mockResolvedValue(undefined),
       sendCommand: vi.fn(async (_tab: number, method: string) => {
-        if (method === "Accessibility.getFullAXTree") return { nodes: [{ nodeId: "ax", backendDOMNodeId: 123, role: { value: "button" }, name: { value: "AX overlay", sources: [{ attribute: "aria-label" }] } }] };
+        if (method === "Accessibility.getFullAXTree") return { nodes: [{ nodeId: "ax", backendDOMNodeId: 123, role: { value: "button" }, name: { value: "AX overlay", sources: [{ type: "attribute", attribute: "aria-label", value: { value: "AX overlay" } }] } }] };
         if (method === "DOM.getDocument") {
           return { root: { children: [...win.document.querySelectorAll("[data-vtx-ax]")].map((el: any, index) => ({
             backendNodeId: el.textContent === "Overlay" ? 123 : 124 + index,

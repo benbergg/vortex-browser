@@ -53,15 +53,16 @@ function getRelated(n: CDPAXNode, name: string): Array<{ backendDOMNodeId?: numb
 }
 
 function nameSourceOf(sources?: AXValueSource[]): AXOverlayInfo["nameSource"] | undefined {
-  const s = sources?.find((x) => x.value?.value != null || x.type === "contents" || x.type === "placeholder" || x.attribute);
-  if (!s) return undefined;
-  if (s.attribute === "aria-label") return "aria-label";
-  if (s.type === "relatedElement" || s.attribute === "aria-labelledby") return "aria-labelledby";
-  if (s.type === "placeholder") return "placeholder";
-  if (s.attribute === "title") return "title";
-  if (s.type === "contents") return "contents";
-  if (s.attribute === "label" || s.type === "attribute") return "label";
-  return undefined;
+  const valid = sources?.filter((x) => !x.invalid && !x.superseded && typeof x.value?.value === "string" && x.value.value.trim());
+  if (valid?.length !== 1) return undefined;
+  const s = valid[0];
+  if (s.type === "attribute" && s.attribute === "aria-label") return "aria-label";
+  if (s.type === "relatedElement" && s.attribute === "aria-labelledby") return "aria-labelledby";
+  if (s.type === "relatedElement" && (s.nativeSource === "labelfor" || s.nativeSource === "labelwrapped")) return "label";
+  if (s.type === "placeholder" &&
+      (s.attribute === "placeholder" || s.attribute === "aria-placeholder")) return "placeholder";
+  if (s.type === "attribute" && s.attribute === "title") return "title";
+  return s.type === "contents" ? "contents" : undefined;
 }
 
 /**
@@ -352,7 +353,7 @@ export function applyOverlay(
     if ((!el.treeToggle && (ov.role || ov.name)) || ov.state || ov.valueNow !== undefined || ov.errorMessage || ov.description) el.semanticSource = "ax";
     if (ov.role && !el.treeToggle) el.role = ov.role;
     if (ov.name && !el.treeToggle) el.name = ov.name;
-    el.nameSource = ov.nameSource ?? "heuristic";
+    el.nameSource = (!el.treeToggle && ov.name ? ov.nameSource : undefined) ?? "heuristic";
     if (ov.state) el.state = mergeState(el.state, ov.state);
     if (ov.valueNow !== undefined) el.valueNow = ov.valueNow;
     if (ov.controls) {

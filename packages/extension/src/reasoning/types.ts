@@ -53,6 +53,9 @@ export interface RefEntry {
 export interface AXValueSource {
   type: string; // attribute | contents | placeholder | relatedElement | ...
   attribute?: string;
+  nativeSource?: string;
+  superseded?: boolean;
+  invalid?: boolean;
   value?: { value: unknown };
 }
 

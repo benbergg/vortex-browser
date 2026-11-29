@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { renderObserveTree } from "../src/lib/observe-render.js";
+import { applyOverlay } from "../../extension/src/handlers/observe-ax-overlay.js";
 
 const base = { snapshotId: "s1", url: "http://x", elements: [] as any[] };
 
@@ -17,6 +18,28 @@ describe("renderObserveTree AX 语义段", () => {
     expect(out).toContain("[weakname]");
     expect(out).toContain('error="格式不正确"');
     expect(out).toMatch(/controls=@h1:e0|controls=@h1:f0e0|controls=@/); // ref 形态含 @
+  });
+
+  it("title and placeholder are weak names but aria-label is not", () => {
+    const elements = ["title", "placeholder", "aria-label"].map((nameSource, index) => ({
+      index, tag: "button", role: "button", name: nameSource, frameId: 0, nameSource,
+    }));
+    const out = renderObserveTree({ ...base, elements } as any, "h1", false);
+    expect(out.split("[weakname]")).toHaveLength(3);
+    expect(out.split("\n").find(line => line.includes('"aria-label"'))).not.toContain("[weakname]");
+  });
+
+  it("aria-placeholder from AX overlay renders as a weak name", () => {
+    const elements = [{ index: 0, tag: "div", role: "textbox", name: "", frameId: 0 }];
+    const node = {
+      nodeId: "1", role: { value: "textbox" }, name: { value: "ARIA placeholder", sources: [
+        { type: "placeholder", attribute: "aria-placeholder", value: { type: "computedString", value: "ARIA placeholder" } },
+      ] },
+    };
+    applyOverlay(elements, new Map([[0, 1]]), new Map([[1, node]]), new Map());
+    const out = renderObserveTree({ ...base, elements } as any, "h1", false);
+    expect(out).toContain('"ARIA placeholder"');
+    expect(out).toContain("[weakname]");
   });
 
   it("checked=mixed 渲染 [checked:mixed]", () => {

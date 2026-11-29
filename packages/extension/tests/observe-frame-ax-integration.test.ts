@@ -43,7 +43,7 @@ function setup(options: { unavailable?: number; navigate?: number; timeout?: num
   const enteredAX = new Promise<void>((resolve) => { entered = resolve; });
   const delayed = new Promise((resolve) => { release = resolve; });
   const makeAX = (id: number) => ({ nodes: [{ nodeId: `ax-${id}`, backendDOMNodeId: id * 10,
-    role: { value: "textbox" }, name: { value: `AX ${id}`, sources: [{ attribute: "aria-label" }] }, value: { value: "secret" },
+    role: { value: "textbox" }, name: { value: `AX ${id}`, sources: [{ type: "attribute", attribute: "aria-label", value: { value: `AX ${id}` } }] }, value: { value: "secret" },
     properties: [{ name: "controls", value: { relatedNodes: [{ backendDOMNodeId: id * 10 + 1 }] } },
       { name: "owns", value: { relatedNodes: [{ backendDOMNodeId: id * 10 + 1 }] } }] },
     { nodeId: `second-${id}`, backendDOMNodeId: id * 10 + 1, role: { value: "button" }, name: { value: `Second ${id}` } }] });
