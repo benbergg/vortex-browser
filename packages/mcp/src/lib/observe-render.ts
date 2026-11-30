@@ -210,12 +210,12 @@ function buildElementKey(e: CompactElement): string {
 function autoStoreSnapshot(snapshotId: string, elements: CompactElement[]): void {
   gcRenderCache();
   // 按 `${frameId}:${index}` 建立索引，供 lookupIdentity 按 ref 坐标取回语义身份。
-  const identityByIndex = new Map<string, string>();
+  const identityByIndex = new Map(renderSnapshotCache.get(snapshotId)?.identityByIndex);
   for (const e of elements) {
     identityByIndex.set(`${e.frameId}:${e.index}`, buildElementKey(e));
   }
   renderSnapshotCache.set(snapshotId, {
-    keys: new Set(elements.map(buildElementKey)),
+    keys: new Set(identityByIndex.values()),
     identityByIndex,
     ts: Date.now(),
   });
