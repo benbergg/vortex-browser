@@ -248,6 +248,9 @@ export function dispatchNewTool(
           return { action: "page.wait", params: next };
         }
         case "idle": {
+          if (value !== undefined && value !== "net" && value !== "network" && value !== "xhr" && value !== "dom") {
+            throw vtxError(VtxErrorCode.INVALID_PARAMS, "wait_for(mode=idle): value must be net, network, xhr or dom.");
+          }
           // value: 'net' | 'network' | 'xhr' | 'dom'
           // 公开 description 推荐 net(=network idle)；此前只认 "network"，
           // 其余非 dom 值一律落到 waitForXhrIdle ⇒ 公开推荐的 net 实际是 XHR

@@ -113,6 +113,16 @@ describe("dispatchNewTool", () => {
     expect(action).toBe("dom.waitSettled");
   });
 
+  it.each([["typo"], [""], [null], [false], [true], [0], [1], [{}], [[]]])("vortex_wait_for idle 拒绝非法 value %j", (value) => {
+    expect(() => dispatchNewTool("vortex_wait_for", { mode: "idle", value })).toThrowError(
+      expect.objectContaining({ code: VtxErrorCode.INVALID_PARAMS }),
+    );
+  });
+
+  it.each([{}, { value: undefined }])("vortex_wait_for idle 默认 xhr %j", (valueParam) => {
+    expect(dispatchNewTool("vortex_wait_for", { mode: "idle", ...valueParam })!.action).toBe("page.waitForXhrIdle");
+  });
+
   // 收窄等待范围的两个公开参数必须原样透传到 extension handler
   // (handler page.ts 读 args.urlPattern / args.minRequests)。
   it("vortex_wait_for(mode=idle) 透传 urlPattern / minRequests", () => {
