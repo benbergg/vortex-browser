@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { dispatchNewTool } from "../src/tools/dispatch.js";
+import { VtxErrorCode } from "@vortex-browser/shared";
 
 describe("dispatchNewTool", () => {
   it("vortex_navigate → page.navigate 默认", () => {
@@ -30,6 +31,16 @@ describe("dispatchNewTool", () => {
   it("vortex_history 省略 direction → page.back（默认）", () => {
     const { action } = dispatchNewTool("vortex_history", {})!;
     expect(action).toBe("page.back");
+  });
+
+  it("vortex_history 显式 undefined → page.back（默认）", () => {
+    expect(dispatchNewTool("vortex_history", { direction: undefined })!.action).toBe("page.back");
+  });
+
+  it.each(["sideways", "", null, 0, false, {}, []])("vortex_history 拒绝非法 direction %j", (direction) => {
+    expect(() => dispatchNewTool("vortex_history", { direction })).toThrowError(
+      expect.objectContaining({ code: VtxErrorCode.INVALID_PARAMS }),
+    );
   });
 
   it("vortex_wait_idle until:dom → dom.waitSettled", () => {

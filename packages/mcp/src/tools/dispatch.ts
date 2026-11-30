@@ -43,6 +43,9 @@ export function dispatchNewTool(
     }
     case "vortex_history": {
       const { direction, ...rest } = params;
+      if (direction !== undefined && direction !== "back" && direction !== "forward") {
+        throw vtxError(VtxErrorCode.INVALID_PARAMS, "history: direction must be back or forward.");
+      }
       return { action: direction === "forward" ? "page.forward" : "page.back", params: rest };
     }
     case "vortex_browser": {
