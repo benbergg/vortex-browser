@@ -39,6 +39,9 @@ export function dispatchNewTool(
   switch (name) {
     case "vortex_navigate": {
       const { reload, ...rest } = params;
+      if (reload !== undefined && typeof reload !== "boolean") {
+        throw vtxError(VtxErrorCode.INVALID_PARAMS, "navigate: reload must be a boolean.");
+      }
       return { action: reload ? "page.reload" : "page.navigate", params: rest };
     }
     case "vortex_history": {

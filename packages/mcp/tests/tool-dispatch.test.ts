@@ -18,6 +18,24 @@ describe("dispatchNewTool", () => {
     expect(params).not.toHaveProperty("reload");
   });
 
+  it.each([[null], [""], ["false"], ["true"], [0], [1], [[]], [{}]])("vortex_navigate 拒绝非法 reload %j", (reload) => {
+    expect(() => dispatchNewTool("vortex_navigate", { reload })).toThrowError(
+      expect.objectContaining({ code: VtxErrorCode.INVALID_PARAMS }),
+    );
+  });
+
+  it.each([
+    [{}, "page.navigate"],
+    [{ reload: undefined }, "page.navigate"],
+    [{ reload: false }, "page.navigate"],
+    [{ reload: true }, "page.reload"],
+  ])("vortex_navigate 合法参数 %j → %s，透传其余参数", (reloadParam, action) => {
+    expect(dispatchNewTool("vortex_navigate", { ...reloadParam, url: "http://e.com", tabId: 42, timeout: 1234 })).toEqual({
+      action,
+      params: { url: "http://e.com", tabId: 42, timeout: 1234 },
+    });
+  });
+
   it("vortex_history direction:forward → page.forward", () => {
     const { action } = dispatchNewTool("vortex_history", { direction: "forward" })!;
     expect(action).toBe("page.forward");
