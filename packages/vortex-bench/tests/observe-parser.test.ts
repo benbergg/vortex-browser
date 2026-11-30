@@ -1,6 +1,7 @@
 // packages/vortex-bench/tests/observe-parser.test.ts
 import { describe, it, expect } from "vitest";
 import { parseObserveSnapshot } from "../src/runner/observe-parser.js";
+import { renderObserveCompact, renderObserveTree } from "../../mcp/src/lib/observe-render.js";
 
 const SAMPLE = `SnapshotId: snap-abc
 URL: http://localhost:5173/synth/cursor-pointer-div.html
@@ -14,6 +15,26 @@ Viewport: 1280x720, scrollY=0/2000
 
 # frame 1 scanned, 0 interactive elements (url=about:srcdoc)
 # frame 1 offset=[40,400]`;
+
+describe("renderer collapsed state parser seam", () => {
+  it.each([
+    ["tree", renderObserveTree], ["flat", renderObserveCompact],
+  ] as const)("preserves rows and flags from %s renderer", (format, render) => {
+    const data = { snapshotId: "snap", url: "https://x/", elements: [
+      { index: 0, frameId: 0, tag: "div", role: "tree", name: "Root" },
+      { index: 1, parentIndex: 0, frameId: 1, tag: "div", role: "treeitem", name: "Menu", state: { expanded: false, required: true, haspopup: "menu" }, bbox: [1, 2, 3, 4] as [number, number, number, number] },
+      { index: 2, parentIndex: 0, frameId: 0, tag: "div", role: "treeitem", name: "Leaf" },
+    ] };
+    const parsed = parseObserveSnapshot(render(data, "abcd", true));
+    expect(parsed.rows).toHaveLength(3);
+    expect(parsed.rows[0]).toMatchObject({ role: "tree", name: "Root", ref: "@abcd:e0" });
+    expect(parsed.rows[1]).toMatchObject({ role: "treeitem", name: "Menu", ref: "@abcd:f1e1", frameId: 1, flags: ["required", "collapsed", "haspopup:menu"], bbox: [1, 2, 3, 4] });
+    expect(parsed.rows[2]).toMatchObject({ name: "Leaf", ref: "@abcd:e2", flags: [] });
+    if (format === "tree") {
+      expect(parsed.rows.map(row => [row.depth, row.parentRef])).toEqual([[0, null], [1, "@abcd:e0"], [1, "@abcd:e0"]]);
+    }
+  });
+});
 
 describe("parseObserveSnapshot", () => {
   it.each([

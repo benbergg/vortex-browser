@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { renderObserveCompact, refOf } from "../src/lib/observe-render.js";
+import { renderObserveCompact, renderObserveTree, refOf } from "../src/lib/observe-render.js";
 import type { CompactElement } from "../src/lib/observe-render.js";
 
 const sample = {
@@ -147,7 +147,7 @@ describe("renderObserveCompact", () => {
     };
     const out = renderObserveCompact(withExpanded, null);
     expect(out).toContain(`@e0 [button] "展开菜单" [expanded]`);
-    // collapsed(无 expanded 状态)不打标记,避免每个闭合下拉都加噪声。
+    // 没有 expanded 状态不打标记。
     expect(out).toContain(`@e1 [button] "折叠菜单"`);
     expect(out).not.toMatch(/折叠菜单" \[expanded\]/);
   });
@@ -265,6 +265,36 @@ describe("renderObserveCompact", () => {
     const out = renderObserveCompact(data, null);
     expect(out).toContain("# frame 5 not scanned");
     expect(out).not.toContain("# frame 5 scanned");
+  });
+});
+
+describe("expanded state in both renderers", () => {
+  it.each([renderObserveTree, renderObserveCompact])("distinguishes explicit false from missing and invalid values", (render) => {
+    const states = [
+      { expanded: true }, { expanded: false, required: true, haspopup: "menu" },
+      undefined, {}, { expanded: undefined }, { expanded: null }, { expanded: "false" },
+    ];
+    const data = {
+      snapshotId: "states", url: "https://x/",
+      elements: states.map((state, index) => ({
+        index, tag: "button", role: "button", name: `item${index}`, frameId: index === 1 ? 1 : 0,
+        ...(index === 1 ? { parentIndex: 0, bbox: [1, 2, 3, 4] } : {}), state,
+      })) as CompactElement[],
+    };
+    const out = render(data, "abcd", true);
+    const lines = out.split("\n");
+    const line = (name: string) => lines.find((row) => row.includes(`"${name}"`))!;
+    expect(line("item0")).toContain("[expanded]");
+    expect(line("item0")).not.toContain("[collapsed]");
+    expect(line("item1")).toContain('[required] [collapsed] [haspopup:menu]');
+    expect(line("item1")).toContain("@abcd:f1e1");
+    expect(line("item1")).toContain("bbox=[1,2,3,4]");
+    expect(line("item1")).not.toContain("[expanded]");
+    for (const i of [2, 3, 4, 5]) {
+      expect(line(`item${i}`)).not.toMatch(/\[(expanded|collapsed)\]/);
+    }
+    expect(line("item6")).not.toContain("[collapsed]");
+    if (render === renderObserveTree) expect(line("item1")).toMatch(/^  - button/);
   });
 });
 

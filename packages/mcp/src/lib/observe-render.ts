@@ -278,6 +278,7 @@ function stateFlags(state?: CompactElement["state"]): string {
   if (state.readonly) flags.push("readonly");
   if (state.required) flags.push("required");
   if (state.expanded) flags.push("expanded");
+  else if (state.expanded === false) flags.push("collapsed");
   if (state.current) flags.push("current");
   if (state.invalid) flags.push("invalid");
   // R1 B003: aria-autocomplete=list/both/none/inline, combobox 自动补全语义。
