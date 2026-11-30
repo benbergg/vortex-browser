@@ -53,8 +53,7 @@ export function chooseBrowser(opts: {
 }): string | null {
   const pref = opts.pref?.trim().toLowerCase();
   if (pref) {
-    const preferred = opts.installed.find((label) => label.toLowerCase().includes(pref));
-    if (preferred) return preferred;
+    return opts.installed.find((label) => label.toLowerCase().includes(pref)) ?? null;
   }
   if (opts.lastUsed && opts.installed.includes(opts.lastUsed)) return opts.lastUsed;
   return opts.installed[0] ?? null;

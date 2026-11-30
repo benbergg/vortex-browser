@@ -42,6 +42,40 @@ describe("ensureBrowserRunning", () => {
     expect(spawn).toHaveBeenCalledWith("open", ["-a", "Google Chrome"]);
   });
 
+  it("离线实例 ID 偏好不回退到上次或已安装的浏览器", async () => {
+    const spawn = vi.fn();
+    const result = await ensureBrowserRunning({
+      ...base(),
+      pref: "8a6a0ec6-13cf-42b5-9998-5527ae250361",
+      lastUsed: "Google Chrome",
+      installed: ["Google Chrome", "Microsoft Edge"],
+      probe: async () => ({ browsers: [] }),
+      spawn,
+    });
+
+    expect(result).toBe("unsupported");
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("匹配 Edge 偏好和未设偏好时仍按选择拉起", async () => {
+    for (const [pref, lastUsed, target] of [
+      ["Microsoft Edge", "Google Chrome", "Microsoft Edge"],
+      ["edge", "Google Chrome", "Microsoft Edge"],
+      [undefined, "Microsoft Edge", "Microsoft Edge"],
+      [undefined, undefined, "Google Chrome"],
+    ] as const) {
+      const spawn = vi.fn();
+      const probe = vi.fn()
+        .mockResolvedValueOnce({ browsers: [] })
+        .mockResolvedValueOnce({ browsers: [] })
+        .mockResolvedValueOnce({ browsers: [{ label: target }] });
+      expect(await ensureBrowserRunning({
+        ...base(), pref, lastUsed, installed: ["Google Chrome", "Microsoft Edge"], probe, spawn,
+      })).toBe("ready");
+      expect(spawn).toHaveBeenCalledWith("open", ["-a", target]);
+    }
+  });
+
   it("已有浏览器时不拉起", async () => {
     const probe = vi.fn().mockResolvedValue({ browsers: [{ label: "Google Chrome" }] });
     const spawn = vi.fn();
