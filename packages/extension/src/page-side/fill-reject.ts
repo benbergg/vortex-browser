@@ -10,10 +10,22 @@
 
 // Tier 2：shadow-internal 元素 light-DOM querySelector 找不到，用 queryDeep 兜底。
 // 不走 window.__vortexDomResolve，避免加载顺序依赖（与 actionability.ts 同策略）。
-import { queryDeep } from "./shadow-walk.js";
+import { queryAllDeep, queryDeep } from "./shadow-walk.js";
 
 (function () {
-  if ((window as any).__vortexFillReject?.version === 1) return;
+  if ((window as any).__vortexFillReject?.version === 3) return;
+
+  function resolveRangePicker(el: Element): HTMLElement | null {
+    for (let root: Element | null = el; root; root = root.parentElement) {
+      for (const name of Array.from(root.classList)) {
+        if (!name.endsWith("-picker")) continue;
+        if (!root.classList.contains(`${name}-range`)) continue;
+        const inputs = root.querySelectorAll("input");
+        if (inputs.length === 2 && (root === el || root.contains(el))) return root as HTMLElement;
+      }
+    }
+    return null;
+  }
 
   type FillRejectPattern = {
     id: string;
@@ -57,7 +69,9 @@ import { queryDeep } from "./shadow-walk.js";
     for (const p of rejectPatterns) {
       let hit = false;
       try {
-        hit = !!el.closest(p.closestSelector);
+        hit = p.id === "ant-design-range-picker"
+          ? !!resolveRangePicker(el)
+          : !!el.closest(p.closestSelector);
       } catch {
         // invalid selector — skip
       }
@@ -81,7 +95,9 @@ import { queryDeep } from "./shadow-walk.js";
   }
 
   (window as any).__vortexFillReject = {
-    version: 1,
+    version: 3,
+    queryAllDeep,
+    resolveRangePicker,
     checkRejectPattern,
   };
 })();

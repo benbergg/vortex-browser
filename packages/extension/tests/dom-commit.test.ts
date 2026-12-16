@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { JSDOM } from "jsdom";
 import type { NmRequest } from "@vortex-browser/shared";
 import { VtxErrorCode } from "@vortex-browser/shared";
 import { ActionRouter } from "../src/lib/router.js";
@@ -159,6 +160,76 @@ describe("dom.commit handler (@since 0.4.0)", () => {
     expect(call.args[3]).toEqual(["a", "b"]);                  // value
     expect(call.args[4]).toBe(5000);                           // timeoutMs
     expect(call.args[5]).toBe("element-plus-checkbox-group");  // driverId
+  });
+
+  it.each(["daterange", "datetimerange"])("preserves the Element Plus %s CDP path", async (kind) => {
+    const withTime = kind === "datetimerange";
+    const dom = new JSDOM(`
+      <div class="el-date-editor el-range-editor"><input id="first" class="el-range-input"><input class="el-range-input"></div>
+      <div class="el-date-range-picker ${withTime ? "has-time" : ""}" hidden>
+        <div class="el-date-range-picker__header">2026-11</div><div class="el-date-range-picker__header">2026-12</div>
+        <table class="el-date-range-picker__content is-left"><tr><td id="left">30</td></tr></table>
+        <table class="el-date-range-picker__content is-right"><tr><td id="right">1</td></tr></table>
+        <input class="el-input__inner" placeholder="Start Time"><input class="el-input__inner" placeholder="End Time">
+        <button id="ok">OK</button>
+      </div>
+    `, { runScripts: "outside-only" });
+    const { window } = dom;
+    const { document } = window;
+    vi.stubGlobal("window", window);
+    vi.stubGlobal("document", document);
+    try {
+      const inputs = document.querySelectorAll<HTMLInputElement>(".el-range-input");
+      const times = document.querySelectorAll<HTMLInputElement>(".el-input__inner");
+      const panel = document.querySelector<HTMLElement>(".el-date-range-picker")!;
+      inputs[0].scrollIntoView = () => {};
+      panel.getBoundingClientRect = () => ({ width: 200, height: panel.hidden ? 0 : 200 }) as DOMRect;
+      const positions = new Map<number, HTMLElement>();
+      for (const [i, id] of ["first", "left", "right", "ok"].entries()) {
+        const el = document.getElementById(id)!;
+        const x = 100 + i * 50;
+        el.innerText = el.textContent ?? "";
+        el.getBoundingClientRect = () => ({ left: x - 5, top: 10, width: 10, height: 10 }) as DOMRect;
+        positions.set(x, el);
+      }
+      inputs[0].onclick = () => { panel.hidden = false; };
+      const selected: string[] = [];
+      document.getElementById("left")!.onclick = () => { selected.push("2026-11-30"); };
+      function commit() {
+        selected.forEach((date, i) => { inputs[i].value = withTime ? `${date} ${times[i].value}` : date; });
+        panel.hidden = true;
+      }
+      document.getElementById("right")!.onclick = () => {
+        selected.push("2026-12-01");
+        if (!withTime) commit();
+      };
+      document.getElementById("ok")!.onclick = commit;
+      executeScript.mockImplementation(async (request: chrome.scripting.ScriptInjection) => {
+        if (request.files) {
+          vi.resetModules();
+          await import("../src/page-side/fill-reject.js");
+          return [{}];
+        }
+        const run = window.eval(`(${String(request.func)})`) as (...args: unknown[]) => unknown;
+        return [{ result: await run(...(request.args ?? [])) }];
+      });
+      const debuggerMgr = makeDebuggerMock();
+      debuggerMgr.sendCommand.mockImplementation(async (_tab: number, method: string, event: { type: string; x: number }) => {
+        if (method === "Input.dispatchMouseEvent" && event.type === "mouseReleased") positions.get(event.x)?.click();
+      });
+      registerDomHandlers(router, debuggerMgr);
+      const start = withTime ? "2026-11-30 09:10:11" : "2026-11-30";
+      const end = withTime ? "2026-12-01 18:19:20" : "2026-12-01";
+      const response = await router.dispatch(mkReq("dom.commit", { kind, selector: "#first", value: { start, end } }, 42));
+      expect(response.error).toBeUndefined();
+      expect(response.result).toMatchObject({
+        success: true, driver: `element-plus-${kind}`, startValue: start, endValue: end, transport: "cdp-real-mouse",
+      });
+      expect(Array.from(inputs, (input) => input.value)).toEqual([start, end]);
+    } finally {
+      window.close();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("maps page-side COMMIT_FAILED result to COMMIT_FAILED error with stage in context", async () => {

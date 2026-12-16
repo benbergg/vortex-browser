@@ -99,6 +99,28 @@ afterEach(() => {
   vi.resetModules();
 });
 
+describe("RangePicker structural fill guard", () => {
+  it("rejects a custom-prefix range input", async () => {
+    setupFillRejectEnv(`
+      <div class="goods-picker goods-picker-range"><input id="start"><input id="end"></div>
+    `);
+    await import("../src/page-side/fill-reject.js");
+    const check = (window as any).__vortexFillReject.checkRejectPattern;
+    expect(check("#start", FILL_REJECT_PATTERNS)).toMatchObject({
+      rejected: true,
+      errorCode: "UNSUPPORTED_TARGET",
+      extras: { suggestedTool: expect.stringContaining('vortex_fill with widget="daterange"') },
+    });
+  });
+
+  it("allows an ordinary input with an approximate range class", async () => {
+    setupFillRejectEnv('<div class="ant-picker-range"><input id="ordinary"></div>');
+    await import("../src/page-side/fill-reject.js");
+    const check = (window as any).__vortexFillReject.checkRejectPattern;
+    expect(check("#ordinary", FILL_REJECT_PATTERNS)).toEqual({ rejected: false });
+  });
+});
+
 describe("checkRejectPattern — open shadow 穿透（Tier 2 补漏）", () => {
   it("shadow-internal el-cascader input 被识别为受控组件 → rejected:true", async () => {
     // element-plus-cascader 的 closestSelector 是 ".el-cascader"。

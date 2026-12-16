@@ -1,12 +1,8 @@
 /**
  * 拒绝用 dom_fill / dom_type 原生写值的受控组件清单。
  *
- * 命中任一 closestSelector（el 自身或任一祖先匹配该选择器）时，handler 会抛
- * VtxErrorCode.UNSUPPORTED_TARGET 并提示调用方改走 vortex_fill 的 widget 参数。
- *
- * 为什么用 "closestSelector" 而非复杂 match 函数：
- * - 模式定义需要序列化后跨 frame 注入到页面 context，closest 选择器是可序列化的
- * - 实现简单、覆盖面够；复杂判定放到 commit driver 里做
+ * 模式跨 frame 注入，通常按 closestSelector 匹配；RangePicker 在页面侧按结构判定，
+ * 与 commit 共用同一解析器。命中时提示调用方改用 vortex_fill 的 widget 参数。
  *
  * 维护原则：
  * - 只添加"100% 会使 dom_fill 产生 false-positive（DOM 值改了、组件状态没改）"的组件
@@ -14,7 +10,7 @@
  */
 export interface FillRejectPattern {
   id: string;
-  /** CSS 选择器：el.closest(closestSelector) 命中即判定为该 pattern */
+  /** 一般模式的 closest 选择器；RangePicker 以页面侧结构匹配为准。 */
   closestSelector: string;
   /** 给代理的提示，说明为什么拒绝 + 应该改用什么工具 */
   reason: string;
@@ -47,7 +43,7 @@ export const FILL_REJECT_PATTERNS: FillRejectPattern[] = [
     id: "ant-design-range-picker",
     closestSelector: ".ant-picker-range",
     reason:
-      "Ant Design RangePicker manages value through React state; dom_fill will not update the picker.",
+      "This RangePicker manages a controlled pair of inputs; dom_fill will not commit the range.",
     suggestedTool: 'vortex_fill with widget="daterange" (or "datetimerange" if it includes time)',
     fixExample:
       'vortex_fill({target:"@eN", widget:"daterange", value:{start:"2026-03-01", end:"2026-03-31"}})',

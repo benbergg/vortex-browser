@@ -14,6 +14,7 @@ import {
   runDateRangeDriverCDP,
   runTimePickerDriverCDP,
 } from "../adapter/cdp-drivers/index.js";
+import { runRangePicker } from "../adapter/cdp-drivers/range-picker.js";
 import {
   FILL_REJECT_PATTERNS,
   findDriver,
@@ -2465,10 +2466,8 @@ export function registerDomHandlers(
       const frameId = __t.boundFrameId ?? (args.frameId as number | undefined);
       if (frameId != null) await ensureFrameAttached(tid, frameId);
 
-      // daterange/datetimerange 走 CDP 真鼠标路径：dispatchMouseEvent 是 untrusted,
-      // Element Plus 某些 handler 检查 isTrusted 后不同步 v-model。
       if (driver.kind === "daterange" || driver.kind === "datetimerange") {
-        return await runDateRangeDriverCDP({
+        const rangeOpts = {
           tid,
           frameId,
           selector,
@@ -2477,7 +2476,18 @@ export function registerDomHandlers(
           value: value as { start?: string; end?: string },
           timeout,
           debuggerMgr,
-        });
+        };
+        const deadline = Date.now() + timeout;
+        const result = await runRangePicker(rangeOpts);
+        if (result !== null) return result;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw vtxError(VtxErrorCode.COMMIT_FAILED, "Date range routing exceeded the timeout", {
+            selector, extras: { stage: "resolve" },
+          });
+        }
+        // Element Plus uses trusted CDP mouse events to update v-model.
+        return await runDateRangeDriverCDP({ ...rangeOpts, timeout: remaining });
       }
 
       // cascader 也走 CDP：trigger 对 JS .click() 不响应，但 panel 内 node labels
