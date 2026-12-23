@@ -376,6 +376,82 @@ describe("domain policy action-layer enforcement", () => {
 });
 
 describe("domain policy sync gate and lifecycle", () => {
+  it.each([
+    ["domain-policy", "code-batch-extension-v1"],
+    ["domain-policy", "code-batch-server-v1"],
+  ])("rejects batches unless both extension and server advertise support: %s", async (...capabilities) => {
+    const { hub, agent, client } = await setup({ capabilities });
+    try {
+      const response = await client.request({ action: "code.start", params: { runId: "old-peer", timeout: 5000 }, id: "old-start", tabId: 2 });
+      expect(response.error?.code).toBe("WIRE_VERSION_INCOMPATIBLE");
+      expect(agent.messages.some((m) => (m as VtxRequest).action === "code.start")).toBe(false);
+    } finally { await client.close(); await agent.close(); await hub.close(); }
+  });
+
+  it("does not start a batch canceled before its start reached the hub", async () => {
+    const calls: VtxRequest[] = [];
+    const { hub, agent, client } = await setup({ handle: (req) => { calls.push(req); return okResponse(req); } });
+    try {
+      await client.request({ action: "code.cancel", params: { runId: "early-cancel" }, id: "cancel" });
+      const start = await client.request({ action: "code.start", params: { runId: "early-cancel", timeout: 5000 }, id: "late-start", tabId: 2 });
+      expect(start.error).toBeDefined();
+      expect(calls.some((req) => req.action === "code.start")).toBe(false);
+    } finally { await client.close(); await agent.close(); await hub.close(); }
+  });
+
+  it("does not start a batch after the caller's absolute deadline", async () => {
+    const calls: VtxRequest[] = [];
+    const { hub, agent, client } = await setup({ handle: (req) => { calls.push(req); return okResponse(req); } });
+    try {
+      const start = await client.request({ action: "code.start", params: { runId: "already-expired", timeout: 5000, deadline: Date.now() - 1 }, id: "late-start", tabId: 2 });
+      expect(start.error).toBeDefined();
+      expect(calls.some((req) => req.action === "code.start")).toBe(false);
+    } finally { await client.close(); await agent.close(); await hub.close(); }
+  });
+
+  it("binds batch actions to the starting session and tab", async () => {
+    const calls: VtxRequest[] = [];
+    const { hub, agent, client } = await setup({ handle: (req) => { calls.push(req); return okResponse(req); } });
+    const other = await connectClient(hub.port, { sessionId: "sess-2" });
+    try {
+      await client.request({ action: "code.start", params: { runId: "scoped", timeout: 5000 }, id: "start-scope", tabId: 2 });
+      const wrongSession = await other.request({ action: "dom.click", params: { marker: "wrong-session" }, id: "wrong-session", tabId: 2, batchId: "scoped" });
+      const wrongTab = await client.request({ action: "dom.click", params: { marker: "wrong-tab" }, id: "wrong-tab", tabId: 1, batchId: "scoped" });
+      const override = await client.request({ action: "dom.click", params: { tabId: 1, marker: "override" }, id: "override", tabId: 2, batchId: "scoped" });
+      expect(wrongSession.error).toBeDefined(); expect(wrongTab.error).toBeDefined(); expect(override.error).toBeDefined();
+      expect(calls.some((req) => ["wrong-session", "wrong-tab", "override"].includes(String(req.params?.marker)))).toBe(false);
+    } finally { await other.close(); await client.close(); await agent.close(); await hub.close(); }
+  });
+
+  it("refuses batch actions after their deadline even without a cancel frame", async () => {
+    const calls: VtxRequest[] = [];
+    const { hub, agent, client } = await setup({ handle: (req) => { calls.push(req); return okResponse(req); } });
+    try {
+      await client.request({ action: "code.start", params: { runId: "expiring", timeout: 30 }, id: "start-expiring", tabId: 2 });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const response = await client.request({ action: "dom.click", params: { marker: "expired" }, id: "expired", tabId: 2, batchId: "expiring" } as never);
+      expect(response.error).toBeDefined();
+      expect(calls.some((req) => req.params?.marker === "expired")).toBe(false);
+    } finally { await client.close(); await agent.close(); await hub.close(); }
+  });
+
+  it("does not dispatch a batch action after the batch is canceled while policy ACK is pending", async () => {
+    const calls: VtxRequest[] = [];
+    const { hub, agent, client } = await setup({ autoPolicyAck: false, handle: (req) => { calls.push(req); return okResponse(req); } });
+    try {
+      await client.request({ action: "code.start", params: { runId: "run-1", timeout: 5000 }, id: "start", tabId: 2 });
+      await client.request({ action: "domainPolicy.set", params: { policy: { allowedDomains: ["allowed.test"] } }, id: "set" });
+      const sync = await agent.waitFor((m): m is VtxPolicySync => (m as VtxPolicySync)?.type === "policy-sync" && (m as VtxPolicySync).policies.length > 0);
+      const click = client.request({ action: "dom.click", params: { marker: "after-cancel" }, id: "click", tabId: 2, batchId: "run-1" } as never);
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      const cancel = client.request({ action: "code.cancel", params: { runId: "run-1" }, id: "cancel" });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      agent.ws.send(JSON.stringify({ type: "policy-ack", epoch: sync.epoch, revision: sync.revision } satisfies VtxPolicyAck));
+      await Promise.all([click, cancel]);
+      expect(calls.some((req) => req.params?.marker === "after-cancel")).toBe(false);
+    } finally { await client.close(); await agent.close(); await hub.close(); }
+  });
+
   it("holds policy-scoped requests until the extension acks the sync revision", async () => {
     const calls: VtxRequest[] = [];
     const { hub, agent, client } = await setup({

@@ -110,6 +110,25 @@ Or type `/mcp` inside a Claude Code session to check connection status, then ask
 
 ---
 
+## Opt-in callback batches
+
+Start the MCP server with `--caps=code` to expose the internal `vortex_code` tool. It is not part of the default tool surface. Supply a JavaScript function source and optional JSON input:
+
+```js
+async (vortex, input) => {
+  const page = await vortex.call("page.info", {});
+  if (page.title === input.expectedTitle) {
+    await vortex.call("dom.click", { selector: "#save", observeEffect: true });
+    return "clicked";
+  }
+  return "skipped";
+}
+```
+
+Calls are sequential and are routed through the same hub session and domain policy as ordinary actions. The bridge has an explicit action allowlist; changing policy, nested batches, event subscriptions, file operations and arbitrary page JavaScript are not available. `domainPolicy.get` is read-only. A run uses a temporary inactive extension tab, whose network is blocked independently of the user's other tabs. Source is limited to 64 KiB, input and individual calls to 256 KiB, and results to 1 MiB; timeout is 1–60,000 ms (default 30,000).
+
+On timeout or MCP cancellation, the sandbox and bridge are closed and no subsequent callback operation is sent. An action already sent to the browser may still complete; no page-side rollback is promised.
+
 ## Remove
 
 ```bash

@@ -149,6 +149,7 @@ export class WsHub {
     const sessionId = hello.sessionId ?? `${hello.role}-${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const existing = this.sessions.get(sessionId);
     if (existing?.ws && existing.ws !== ws) {
+      this.router.cancelSessionBatches(sessionId);
       // 不先告知就关掉，--follow 的对端只看到静默断流，无从判断自己被顶了
       const notice: VtxNotice = {
         type: "notice",
@@ -287,6 +288,7 @@ export class WsHub {
   }
 
   private handleMessage(ws: WebSocket, peer: Peer, payload: string): void {
+    if (peer.role !== "browser-agent" && this.sessions.get(peer.id)?.ws !== ws) return;
     let raw: unknown;
     try {
       raw = JSON.parse(payload);

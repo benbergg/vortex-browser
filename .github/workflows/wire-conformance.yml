@@ -22,6 +22,10 @@ jobs:
       - run: pnpm --filter @vortex-browser/shared schema:check
       - run: pnpm --filter @vortex-browser/shared build
       - run: pnpm --filter @vortex-browser/hub build
-      - run: pnpm --filter @vortex-browser/shared exec vitest run tests/wire-schema.test.ts --maxWorkers=2 --minWorkers=1
-      - run: pnpm --filter @vortex-browser/mcp exec vitest run tests/sequence-conformance.test.ts tests/client-hello-handshake.test.ts tests/query-ref-crosslayer.test.ts tests/wire-timeout-per-action.test.ts --maxWorkers=2 --minWorkers=1
+      - run: pnpm --filter @vortex-browser/shared exec vitest run tests/wire-schema.test.ts tests/code-bridge-policy.test.ts --maxWorkers=2 --minWorkers=1
+      - run: pnpm --filter @vortex-browser/mcp exec vitest run tests/sequence-conformance.test.ts tests/client-hello-handshake.test.ts tests/query-ref-crosslayer.test.ts tests/wire-timeout-per-action.test.ts tests/code-batch.test.ts tests/code-session-replacement.test.ts --maxWorkers=2 --minWorkers=1
       - run: pnpm --filter @vortex-browser/cli exec vitest run tests/sequence-conformance.test.ts tests/client.test.ts tests/cli-ref-workflow.test.ts --maxWorkers=2 --minWorkers=1
+      - run: pnpm --filter @vortex-browser/extension exec vitest run tests/code-sandbox-controller.test.ts tests/code-sandbox-host.test.ts tests/code-handlers.test.ts --maxWorkers=2 --minWorkers=1
+      - run: pnpm --filter @vortex-browser/server exec vitest run tests/hub-link-domain-policy.test.ts --maxWorkers=2 --minWorkers=1
+      - run: pnpm --filter @vortex-browser/hub exec vitest run tests/domain-policy.test.ts tests/browser-control.test.ts tests/session-replaced.test.ts --maxWorkers=2 --minWorkers=1
+      - run: pnpm --filter @vortex-browser/extension exec tsc --noEmit --strict --skipLibCheck --target ES2022 --module NodeNext --moduleResolution NodeNext --lib ES2022,DOM,DOM.Iterable --types chrome tests/code-action-types.ts

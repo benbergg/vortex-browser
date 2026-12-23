@@ -7,6 +7,7 @@ import { ensureHubRunning as ensureHubRunningDefault } from "@vortex-browser/hub
 import { resolveHubPort } from "@vortex-browser/hub/paths";
 import {
   VTX_WIRE_VERSION,
+  CODE_BATCH_SERVER_CAPABILITY,
   VtxErrorCode,
   vtxError,
   type VtxAgentCommand,
@@ -60,6 +61,7 @@ interface PendingRequest {
   sessionId?: string;
   policyId?: string;
   browserId?: string;
+  runId?: string;
 }
 
 type StopIntent = "manual" | "hub-shutdown";
@@ -88,6 +90,9 @@ export class HubLink {
   private readonly random: () => number;
   private readonly detectTrustedMode: () => boolean | Promise<boolean>;
   private forwardQueue: Promise<void> = Promise.resolve();
+  private batchGeneration = 0;
+  private readonly canceledBatches = new Map<string, number>();
+  private readonly activeBatches = new Map<string, { sessionId: string; runId: string; expiresAt: number }>();
   private readonly relaunchTrusted: () => boolean | void | Promise<boolean | void>;
   private readonly reloadExtension: (reason?: string) => unknown | Promise<unknown>;
   private readonly pending = new Map<string, PendingRequest>();
@@ -145,6 +150,7 @@ export class HubLink {
     if (intent === "hub-shutdown") {
       if (!this.running) return;
       this.stopIntent = null;
+      this.invalidateBatches();
       this.pending.clear();
       const socket = this.socket;
       this.socket = null;
@@ -160,6 +166,7 @@ export class HubLink {
     this.reconnectTimer = null;
     this.nativeHelloTimer = null;
     this.heartbeatTimer = null;
+    this.invalidateBatches();
     this.pending.clear();
     const socket = this.socket;
     this.socket = null;
@@ -252,7 +259,7 @@ export class HubLink {
       extensionVersion: this.nativeHello.extensionVersion || this.extensionVersion,
       extensionWireVersion: this.nativeHello.wireVersion,
       serverWireVersion: VTX_WIRE_VERSION,
-      ...(Array.isArray(this.nativeHello.capabilities) ? { capabilities: this.nativeHello.capabilities } : {}),
+      capabilities: [...(Array.isArray(this.nativeHello.capabilities) ? this.nativeHello.capabilities : []), CODE_BATCH_SERVER_CAPABILITY],
       ...(buildStamp ? { buildStamp } : {}),
       ...(this.nativeHello.label ? { label: this.nativeHello.label } : {}),
       extDist: this.extensionDist,
@@ -280,6 +287,10 @@ export class HubLink {
     }
     if (message.type === "agent-command" && typeof message.id === "string") {
       void this.handleAgentCommand(message as unknown as VtxAgentCommand);
+      return;
+    }
+    if (message.type === "batch-cancel" && typeof message.runId === "string" && typeof message.sessionId === "string" && typeof message.expiresAt === "number") {
+      this.cancelBatch(message.sessionId, message.runId, message.expiresAt);
       return;
     }
     if (message.type === "policy-sync") {
@@ -335,11 +346,20 @@ export class HubLink {
 
   private handleHubRequest(request: VtxRequest): void {
     if (typeof request.id !== "string" || typeof request.action !== "string") return;
+    const generation = this.batchGeneration;
+    if (request.action === "code.start" && typeof request.batchId === "string" && typeof request.sessionId === "string" && typeof request.batchDeadline === "number") {
+      const key = JSON.stringify([request.sessionId, request.batchId]);
+      const batch = { sessionId: request.sessionId, runId: request.batchId, expiresAt: request.batchDeadline };
+      this.activeBatches.set(key, batch);
+      const timer = setTimeout(() => { if (this.activeBatches.get(key) === batch) this.activeBatches.delete(key); }, Math.max(1, request.batchDeadline - Date.now()));
+      timer.unref?.();
+    }
     this.pending.set(request.id, {
       action: request.action,
       sessionId: request.sessionId,
       policyId: request.policyId,
       browserId: request.browserId,
+      ...(typeof request.params?.runId === "string" ? { runId: request.params.runId } : {}),
     });
     // 探测可能是异步的，串成一条链保序，别让后发的请求越过 click
     this.forwardQueue = this.forwardQueue.then(async () => {
@@ -348,6 +368,18 @@ export class HubLink {
       const args = request.action === "dom.click"
         ? { ...params, trustedMode: await this.detectTrustedMode() }
         : params;
+      if (request.batchId !== undefined && (
+        typeof request.sessionId !== "string" || typeof request.batchDeadline !== "number" ||
+        request.batchDeadline <= Date.now() || generation !== this.batchGeneration ||
+        this.canceledBatches.has(JSON.stringify([request.sessionId, request.batchId]))
+      )) {
+        this.pending.delete(request.id);
+        if (this.socket?.readyState === SOCKET_OPEN) this.socket.send(JSON.stringify({
+          type: "response", id: request.id, action: request.action,
+          error: vtxError(VtxErrorCode.TIMEOUT, "Callback batch ended before the action reached the extension").toJSON(),
+        }));
+        return;
+      }
       this.sendToExtension({
         type: "tool_request",
         tool: request.action,
@@ -356,6 +388,8 @@ export class HubLink {
         tabId: request.tabId,
         ...(request.sessionId !== undefined ? { sessionId: request.sessionId } : {}),
         ...(request.policyId !== undefined ? { policyId: request.policyId } : {}),
+        ...(request.batchId !== undefined ? { batchId: request.batchId } : {}),
+        ...(request.batchDeadline !== undefined ? { batchDeadline: request.batchDeadline } : {}),
         strictTab: request.strictTab,
       } as NmRequest);
     }).catch(() => undefined);
@@ -365,6 +399,11 @@ export class HubLink {
     const pending = this.pending.get(message.requestId);
     if (!pending || !this.socket || this.socket.readyState !== SOCKET_OPEN) return;
     this.pending.delete(message.requestId);
+    if (pending.runId && pending.sessionId && (
+      (pending.action === "code.start" && message.error) ||
+      (pending.action === "code.next" && (message.error || (message.result && typeof message.result === "object" &&
+        ["done", "error"].includes(String((message.result as { type?: unknown }).type)))))
+    )) this.activeBatches.delete(JSON.stringify([pending.sessionId, pending.runId]));
     const response: VtxResponse = {
       type: "response",
       action: pending.action,
@@ -439,9 +478,29 @@ export class HubLink {
 
   private handleSocketFailure(socket: HubSocket): void {
     if (this.socket !== socket) return;
+    this.invalidateBatches();
     this.socket = null;
     this.pending.clear();
     this.scheduleReconnect();
+  }
+
+  private invalidateBatches(): void {
+    this.batchGeneration++;
+    for (const batch of this.activeBatches.values()) this.cancelBatch(batch.sessionId, batch.runId, batch.expiresAt);
+    this.activeBatches.clear();
+  }
+
+  private cancelBatch(sessionId: string, runId: string, expiresAt: number): void {
+    const key = JSON.stringify([sessionId, runId]);
+    const expiry = Math.max(Date.now() + 1000, Math.min(expiresAt, Date.now() + 60_000));
+    this.canceledBatches.set(key, expiry);
+    this.activeBatches.delete(key);
+    const timer = setTimeout(() => {
+      if (this.canceledBatches.get(key) === expiry) this.canceledBatches.delete(key);
+    }, expiry - Date.now());
+    timer.unref?.();
+    // This control path bypasses the action queue: a canceled start may still be waiting there.
+    this.sendToExtension({ type: "tool_request", tool: "code.cancel", requestId: `batch-cancel:${runId}`, args: { runId }, sessionId });
   }
 
   private scheduleReconnect(): void {

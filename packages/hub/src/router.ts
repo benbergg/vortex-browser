@@ -4,6 +4,8 @@
  */
 import {
   clampHubTimeout,
+  CODE_BATCH_EXTENSION_CAPABILITY,
+  CODE_BATCH_SERVER_CAPABILITY,
   hubDeadlineFor,
   negotiateWireCompatibility,
   normalizeDomainPolicy,
@@ -33,6 +35,7 @@ import { matchBrowser, noBrowserHint, noBrowserMessage } from "./browser-match.j
 import { RPC_TIMEOUT_HINT } from "./error-hints.js";
 import { BROWSER_CONTROL_ACTIONS, listBrowsers } from "./browser-control.js";
 import { PendingTable, type HubPending } from "./pending.js";
+import { CodeBatchLeases } from "./code-batch-leases.js";
 import { prepareRequestWithState, shouldBecomeCurrentAfterCreate } from "./tab-ownership.js";
 import {
   DOMAIN_POLICY_ACTIONS,
@@ -124,6 +127,7 @@ export class HubRouter {
   private readonly sendToSession: RouterOptions["sendToSession"];
   private readonly sendToBrowser: RouterOptions["sendToBrowser"];
   private readonly lostBrowsers = new Map<string, LostBrowser>();
+  private readonly codeBatchLeases: CodeBatchLeases;
   private readonly internalPending = new Map<string, InternalPending>();
   private readonly agentCommandPending = new Map<string, AgentCommandPending>();
   private readonly inFlight = new Set<Promise<unknown>>();
@@ -138,6 +142,7 @@ export class HubRouter {
     this.browsers = options.browsers;
     this.pending = options.pending ?? new PendingTable();
     this.now = options.now ?? Date.now;
+    this.codeBatchLeases = new CodeBatchLeases(this.now);
     // 与"回落到常量"分开记,否则 0 这个 kill switch 无法与缺省值区分
     this.requestTimeoutExplicit = options.requestTimeoutMs != null;
     this.requestTimeoutMs = options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
@@ -168,6 +173,20 @@ export class HubRouter {
         });
         return;
       }
+    }
+    if (request.action === "code.start") {
+      const error = this.codeBatchLeases.start(sessionId, request);
+      if (error) { this.sendResponse(sessionId, request, session?.browserId ?? "", { error }); return; }
+    } else if (request.action === "code.cancel") {
+      const { lease, error } = this.codeBatchLeases.cancel(sessionId, request.params?.runId);
+      if (error) { this.sendResponse(sessionId, request, session?.browserId ?? "", { error }); return; }
+      if (lease?.browserId) this.sendToBrowser(lease.browserId, {
+        type: "batch-cancel", runId: lease.runId, sessionId, expiresAt: lease.expiresAt,
+      });
+    }
+    if (request.batchId !== undefined) {
+      const error = this.codeBatchLeases.validate(sessionId, request, session?.browserId);
+      if (error) { this.sendResponse(sessionId, request, session?.browserId ?? "", { error }); return; }
     }
     if (DOMAIN_POLICY_ACTIONS.has(request.action)) {
       this.handleDomainPolicyControl(sessionId, request);
@@ -369,6 +388,10 @@ export class HubRouter {
   ): Promise<void> {
     const session = this.sessions.get(sessionId);
     if (!session) return;
+    if (request.batchId !== undefined) {
+      const error = this.codeBatchLeases.validate(sessionId, request, session.browserId);
+      if (error) { this.sendResponse(sessionId, request, session.browserId ?? "", { error }); return; }
+    }
     const initialPolicyId = session.policyId;
     // Extension handlers may use args.tabId before the transport tabId. Under a
     // policy resolve that same target before tab lookup and prohibit conflicts.
@@ -389,7 +412,18 @@ export class HubRouter {
     }
     const browserId = this.ensureBrowser(session, request);
     if (!browserId) return;
+    if (request.action === "code.start") {
+      const error = this.codeBatchLeases.bindStart(sessionId, request, browserId);
+      if (error) { this.sendResponse(sessionId, request, browserId, { error }); return; }
+    }
     const browser = this.browsers.get(browserId);
+    if (browser && (request.action === "code.start" || request.batchId !== undefined) &&
+        (!browser.capabilities?.has(CODE_BATCH_EXTENSION_CAPABILITY) || !browser.capabilities?.has(CODE_BATCH_SERVER_CAPABILITY))) {
+      this.sendResponse(sessionId, request, browserId, {
+        error: this.error(VtxErrorCode.WIRE_VERSION_INCOMPATIBLE, "Callback batches require compatible server and extension capabilities"),
+      });
+      return;
+    }
     if (browser && !isBrowserWireCompatible(browser)) {
       this.sendResponse(sessionId, request, browserId, { error: browserWireIncompatible(browser) });
       return;
@@ -717,6 +751,16 @@ export class HubRouter {
       });
       return;
     }
+    if (request.action === "code.start") {
+      const tabId = this.requestTabId(prepared);
+      const error = tabId === undefined
+        ? this.error(VtxErrorCode.TAB_NOT_FOUND, "Callback batch requires a target tab")
+        : this.codeBatchLeases.bindStart(sessionId, request, browserId, tabId);
+      if (error) { this.sendResponse(sessionId, request, browserId, { error }); return; }
+    } else if (request.batchId !== undefined) {
+      const error = this.codeBatchLeases.validate(sessionId, request, session.browserId);
+      if (error) { this.sendResponse(sessionId, request, browserId, { error }); return; }
+    }
     const hubRequestId = `${session.sessionId}#${++this.requestCounter}`;
     const timeout = setTimeout(() => {
       const pending = this.pending.take(hubRequestId);
@@ -739,8 +783,11 @@ export class HubRouter {
       },
     };
     this.pending.add(pending);
+    const codeRunId = request.action === "code.start" ? request.params?.runId : request.batchId;
+    const codeLease = typeof codeRunId === "string" ? this.codeBatchLeases.get(codeRunId) : undefined;
     this.sendToBrowser(browserId, {
       ...prepared,
+      ...(codeLease ? { batchId: codeLease.runId, batchDeadline: codeLease.expiresAt } : {}),
       type: "request",
       id: hubRequestId,
       sessionId,
@@ -780,6 +827,11 @@ export class HubRouter {
         }
         void this.track(this.healTab(pending));
         return;
+      }
+      if (pending.request.action === "code.next" &&
+          (frame.error || (frame.result && typeof frame.result === "object" &&
+            ["done", "error"].includes(String((frame.result as { type?: unknown }).type))))) {
+        this.codeBatchLeases.cancel(pending.sessionId, pending.request.params?.runId);
       }
       if (frame.error) pending.finishActivationTransfer?.(true);
       this.updateTabState(pending, frame);
@@ -1243,9 +1295,18 @@ export class HubRouter {
     setTimeout(() => this.expireBrowser(browserId, expiresAt), REBIND_GRACE_MS);
   }
 
+  cancelSessionBatches(sessionId: string): void {
+    for (const lease of this.codeBatchLeases.cancelSession(sessionId)) {
+      if (lease.browserId) this.sendToBrowser(lease.browserId, {
+        type: "batch-cancel", runId: lease.runId, sessionId, expiresAt: lease.expiresAt,
+      });
+    }
+  }
+
   unregisterSession(sessionId: string, ws: SessionEntry["ws"]): void {
     const session = this.sessions.get(sessionId);
     if (!session || session.ws !== ws) return;
+    this.cancelSessionBatches(sessionId);
     // HTTP 建的会话只是被 --follow 借用了一条 socket，断开不该连 currentTab 一起带走
     if (session.virtual) {
       session.ws = null;
@@ -1284,6 +1345,7 @@ export class HubRouter {
   }
 
   cleanupSession(session: SessionEntry): void {
+    this.cancelSessionBatches(session.sessionId);
     const affectedBrowsers = this.browserIdsForSession(session);
     const cleanupError = this.error(VtxErrorCode.EXTENSION_NOT_CONNECTED, "Virtual session was collected");
     this.pending.failSession(session.sessionId, cleanupError);

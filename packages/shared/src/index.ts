@@ -3,6 +3,8 @@ export * from "./wire.js";
 export * from "./errors.js";
 export * from "./errors.hints.js";
 export * from "./actions.js";
+export * from "./code-bridge-policy.js";
+export * from "./code-batch.js";
 export * from "./events.js";
 export * from "./commit-kinds.js";
 export * from "./dialog-policy.js";

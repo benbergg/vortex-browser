@@ -132,6 +132,14 @@
           "description": "该请求所属会话当前激活的域名策略 id；无策略/旧端缺失。",
           "type": "string"
         },
+        "batchId": {
+          "description": "Optional hub-validated callback batch scope for an individual bridge action.",
+          "type": "string"
+        },
+        "batchDeadline": {
+          "description": "Hub-issued absolute expiry, checked again by the native-messaging bridge.",
+          "type": "number"
+        },
         "browserId": {
           "type": "string"
         },

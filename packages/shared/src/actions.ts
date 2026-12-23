@@ -140,11 +140,29 @@ export const DiagnosticsActions = {
   VERSION: "diagnostics.version",
 } as const;
 
+export const BrowserActions = {
+  LIST: "browser.list",
+  SELECT: "browser.select",
+} as const;
+
+export const DomainPolicyActions = {
+  GET: "domainPolicy.get",
+  SET: "domainPolicy.set",
+} as const;
+
+export const CodeActions = {
+  START: "code.start",
+  NEXT: "code.next",
+  CANCEL: "code.cancel",
+} as const;
+
 export const TABLESS_ACTIONS = new Set<string>([
   TabActions.LIST,
   TabActions.CREATE,
   DiagnosticsActions.VERSION,
   EventsActions.DRAIN,
+  CodeActions.NEXT,
+  CodeActions.CANCEL,
 ]);
 
 export const QueryActions = {
@@ -170,6 +188,9 @@ export const VerifyActions = {
 } as const;
 
 export type ActionString =
+  | (typeof BrowserActions)[keyof typeof BrowserActions]
+  | (typeof DomainPolicyActions)[keyof typeof DomainPolicyActions]
+  | (typeof CodeActions)[keyof typeof CodeActions]
   | (typeof TabActions)[keyof typeof TabActions]
   | (typeof PageActions)[keyof typeof PageActions]
   | (typeof JsActions)[keyof typeof JsActions]

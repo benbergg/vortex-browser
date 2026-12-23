@@ -1,6 +1,7 @@
+import { BrowserActions } from "@vortex-browser/shared";
 import type { BrowserMapLike, SessionEntry } from "./registry.js";
 
-export const BROWSER_CONTROL_ACTIONS = new Set(["browser.list", "browser.select"]);
+export const BROWSER_CONTROL_ACTIONS = new Set<string>(Object.values(BrowserActions));
 
 export function listBrowsers(
   browsers: BrowserMapLike,

@@ -53,6 +53,26 @@ function firstSnapshotElement(entry: any, selectorPart: string): any {
 }
 
 describe("snapshot document identity in real Chromium", () => {
+  it.each([
+    (snapshotId: string, index: number) => ({ snapshotId, index }),
+    (snapshotId: string, index: number) => ({ startSnapshotId: snapshotId, startIndex: index }),
+    (snapshotId: string, index: number) => ({ endSnapshotId: snapshotId, endIndex: index }),
+  ])("rejects a batch ref from a different tab before a real handler runs", async (argsForRef) => {
+    await launchPage('<button id="btn">Old</button>');
+    const { ActionRouter } = await import("../src/lib/router.js");
+    const { registerObserveHandlers } = await import("../src/handlers/observe.js");
+    const { registerDomHandlers } = await import("../src/handlers/dom.js");
+    const { getSnapshotEntry } = await import("../src/lib/snapshot-store.js");
+    const router = new ActionRouter();
+    registerObserveHandlers(router, {} as any);
+    registerDomHandlers(router, {} as any);
+    const snapshot: any = await router.dispatch({ type: "tool_request", tool: "observe.snapshot", args: { includeAX: false }, requestId: "snapshot", tabId: 42 } as any);
+    const entry = getSnapshotEntry(snapshot.result.snapshotId)!;
+    const element = firstSnapshotElement(entry, "#btn");
+    const outcome = await router.dispatch({ type: "tool_request", tool: "dom.click", args: argsForRef(snapshot.result.snapshotId, element.index), requestId: "batch-click", tabId: 43, batchId: "run-1" } as any);
+    expect(outcome.error?.code).toBe("STALE_SNAPSHOT");
+  });
+
   it("rejects an old ref after navigation even when the same selector exists in the new document", async () => {
     const { page } = await launchPage('<button id="btn">Old</button>');
     const { ActionRouter } = await import("../src/lib/router.js");

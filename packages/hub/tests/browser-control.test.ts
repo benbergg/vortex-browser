@@ -9,6 +9,39 @@ afterEach(async () => {
 });
 
 describe("浏览器控制 action", () => {
+  it("never replays a canceled batch action after a browser reconnect", async () => {
+    started = await startTestHub();
+    const agent = await connectFakeAgent(started.port, { browserId: "batch-browser" });
+    const client = await connectClient(started.port, { sessionId: "batch-reconnect" });
+    let reconnected: Awaited<ReturnType<typeof connectFakeAgent>> | undefined;
+    try {
+      const start = await client.request({ action: "code.start", params: { runId: "reconnect-run", timeout: 5000 }, id: "start", tabId: 1 });
+      expect(start.error).toBeUndefined();
+      await agent.close();
+      const action = client.request({ action: "dom.click", params: { marker: "should-not-replay" }, id: "click", tabId: 1, batchId: "reconnect-run" });
+      const cancel = client.request({ action: "code.cancel", params: { runId: "reconnect-run" }, id: "cancel" });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      reconnected = await connectFakeAgent(started.port, { browserId: "batch-browser" });
+      await Promise.all([action, cancel]);
+      expect(reconnected.messages.some((msg) => (msg as { action?: string }).action === "dom.click")).toBe(false);
+    } finally { await client.close(); await reconnected?.close(); }
+  });
+
+  it("does not replay a batch action to another browser after switching", async () => {
+    started = await startTestHub();
+    const chrome = await connectFakeAgent(started.port, { browserId: "uuid-chrome", hello: { label: "Google Chrome" } });
+    const edge = await connectFakeAgent(started.port, { browserId: "uuid-edge", hello: { label: "Microsoft Edge" } });
+    const client = await connectClient(started.port, { sessionId: "batch-switch", preferBrowser: "chrome" });
+    try {
+      const start = await client.request({ action: "code.start", params: { runId: "batch-switch-run", timeout: 5000 }, id: "start", tabId: 1 });
+      expect(start.error).toBeUndefined();
+      await client.request({ action: "browser.select", params: { browser: "edge" }, id: "switch" });
+      const click = await client.request({ action: "dom.click", params: { marker: "wrong-browser" }, id: "click", tabId: 1, batchId: "batch-switch-run" });
+      expect(click.error).toBeDefined();
+      expect(edge.messages.some((msg) => (msg as { action?: string }).action === "dom.click")).toBe(false);
+    } finally { await client.close(); await chrome.close(); await edge.close(); }
+  });
+
   it("browser.list 在零浏览器时也能应答", async () => {
     started = await startTestHub();
     const client = await connectClient(started.port, { sessionId: "mcp-list" });

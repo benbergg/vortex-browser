@@ -34,6 +34,18 @@ export function hasSnapshotRefArgs(args: Record<string, unknown> | undefined): b
   );
 }
 
+/** Batch actions are pinned to one tab even when no domain policy is enabled. */
+export function assertBatchSnapshotTab(args: Record<string, unknown>, tabId: number | undefined): void {
+  for (const key of ["snapshotId", "startSnapshotId", "endSnapshotId"]) {
+    const id = args[key];
+    if (typeof id !== "string") continue;
+    const entry = getSnapshotEntry(id);
+    if (entry && entry.tabId !== tabId) {
+      throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Snapshot belongs to a different tab than the batch target", { snapshotId: id, tabId: entry.tabId });
+    }
+  }
+}
+
 export async function assertSnapshotRefDocument(args: Record<string, unknown> | undefined): Promise<void> {
   if (!args || !hasSnapshotRefArgs(args)) return;
   // 顶层 {index, snapshotId} 与 dragElement 的 start/end 双 ref 形态

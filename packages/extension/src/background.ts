@@ -24,6 +24,9 @@ import { registerEventHandlers } from "./handlers/events.js";
 import { registerDiagnosticsHandlers } from "./handlers/diagnostics.js";
 import { registerQueryHandlers } from "./handlers/query.js";
 import { registerVerifyHandlers } from "./handlers/verify.js";
+import { registerCodeHandlers } from "./handlers/code.js";
+import { CodeSandboxController } from "./lib/code-sandbox-controller.js";
+import { ChromeSandboxHost } from "./lib/code-sandbox-host.js";
 import { EventDispatcher, registerEventSources } from "./events/dispatcher.js";
 import { ensureSnapshotHydrated } from "./lib/snapshot-store.js";
 import { DomainPolicyController } from "./lib/domain-policy-sync.js";
@@ -36,6 +39,7 @@ const router = new ActionRouter({
   policyGuard: async (request) => {
     if (policyController) await policyController.guardRequest(request);
   },
+  batchGuard: (request) => codeSandbox.assertActive(request.sessionId, request.batchId, request.tabId, request.batchDeadline),
 });
 const debuggerMgr = new DebuggerManager();
 
@@ -55,6 +59,8 @@ registerDiagnosticsHandlers(router);
 registerQueryHandlers(router, debuggerMgr);
 // testing cap opt-in 工具：verify handler 通过 router.dispatch 复用 observe AX 管线
 registerVerifyHandlers(router);
+const codeSandbox = new CodeSandboxController(new ChromeSandboxHost());
+registerCodeHandlers(router, codeSandbox);
 
 // NM 客户端
 const nm = new NativeMessagingClient(
@@ -94,6 +100,7 @@ const nm = new NativeMessagingClient(
   },
   () => {
     console.warn("[vortex] NM disconnected, will reconnect on next alarm");
+    codeSandbox.closeAll();
     void policyController?.resetOnDisconnect().catch((error: unknown) => {
       console.error("[vortex] domain policy cleanup failed", error);
     });

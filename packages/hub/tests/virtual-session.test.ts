@@ -33,7 +33,11 @@ describe("virtual session transport", () => {
     const sendToSession = vi.spyOn(WsHub.prototype, "sendToSession");
     const hub = await createHub({ port: 0, requestTimeoutMs: 1_000 });
     closeHub = hub.close;
-    agent = await connectFakeAgent(hub.port, { browserId: "browser-sink" });
+    let release!: () => void;
+    agent = await connectFakeAgent(hub.port, {
+      browserId: "browser-sink",
+      handle: (req) => new Promise((resolve) => { release = () => resolve({ action: req.action, id: req.id, result: [] }); }),
+    });
     client = await connectClient(hub.port, { role: "cli", sessionId: "virtual-sink" });
 
     const session = hub.sessions.get("virtual-sink");
@@ -42,7 +46,6 @@ describe("virtual session transport", () => {
     const response = new Promise<object>((resolve) => {
       responseResolve = resolve;
     });
-    session!.ws = null;
     session!.sink = (frame) => {
       responseResolve?.(frame);
       session!.sink = undefined;
@@ -56,6 +59,9 @@ describe("virtual session transport", () => {
     }));
 
     try {
+      await agent.waitFor((message): message is { id: string } => (message as { id?: string })?.id?.endsWith("#1") === true);
+      session!.ws = null;
+      release();
       await expect(response).resolves.toMatchObject({
         type: "response",
         id: "sink-roundtrip",

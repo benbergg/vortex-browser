@@ -3,6 +3,7 @@
  */
 import {
   VtxErrorCode,
+  DomainPolicyActions,
   getDomainPolicyDecision,
   isAboutBlankUrl,
   isHttpUrl,
@@ -11,7 +12,7 @@ import {
   type VtxErrorPayload,
 } from "@vortex-browser/shared";
 
-export const DOMAIN_POLICY_ACTIONS = new Set(["domainPolicy.get", "domainPolicy.set"]);
+export const DOMAIN_POLICY_ACTIONS = new Set<string>(Object.values(DomainPolicyActions));
 
 /** Actions that never target an existing tab's content and stay allowed under a policy. */
 export const DOMAIN_POLICY_EXEMPT_ACTIONS = new Set([
@@ -19,6 +20,8 @@ export const DOMAIN_POLICY_EXEMPT_ACTIONS = new Set([
   "tab.close",
   "diagnostics.version",
   "events.drain",
+  "code.next",
+  "code.cancel",
 ]);
 
 const NEW_TAB_INTERNAL_RE = /^(?:chrome|edge):\/\/(?:newtab|startpage)(?:\/|$)/i;

@@ -24,6 +24,7 @@ import { liftWaitForRefToTarget } from "./lib/wait-for-ref.js";
 import { liftQueryRefToTarget } from "./lib/query-ref.js";
 import { applyFingerprint, extractSignals, shouldRecover, type FingerprintOpt } from "./lib/fingerprint-apply.js";
 import { runSequence, type SequenceStepInput, type OnFailure } from "./lib/sequence-run.js";
+import { runCodeBatch } from "./lib/code-batch.js";
 import { formatDispatchError } from "./lib/dispatch-error.js";
 import {
   appendUsage,
@@ -282,10 +283,10 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
   };
 });
 
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
+server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
   inflight++;
   try {
-    return await handleToolCallWithUsage(request);
+    return await handleToolCallWithUsage(request, extra.signal);
   } finally {
     inflight--;
     maybeExitAfterDrain();
@@ -298,11 +299,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
  */
 async function handleToolCallWithUsage(
   request: { params: { name: string; arguments?: unknown } },
+  signal?: InstanceType<typeof AbortController>["signal"],
 ): Promise<{ content: ContentItem[]; isError?: boolean }> {
   const started = Date.now();
   try {
     const blocked = await precheckBrowser(request.params.name);
-    const result = blocked ?? await handleCallTool(request);
+    const result = blocked ?? await handleCallTool(request, signal);
     recordUsage(request.params.name, request.params.arguments, result, Date.now() - started);
     return result;
   } catch (err) {
@@ -419,6 +421,7 @@ async function ensureBrowserForCall(): Promise<"ready" | "launched-timeout" | "u
 // registered above.
 export async function handleCallTool(
   request: { params: { name: string; arguments?: unknown } },
+  signal?: InstanceType<typeof AbortController>["signal"],
 ): Promise<{ content: ContentItem[]; isError?: boolean }> {
   const { name, arguments: args } = request.params;
   const toolDef = resolveToolDef(name);
@@ -431,6 +434,16 @@ export async function handleCallTool(
   }
 
   const params = (args ?? {}) as Record<string, unknown>;
+
+  if (toolDef.action === "__mcp_code__") {
+    try {
+      const result = await runCodeBatch(params, (action, args, tabId, signal, batchId, onlyConnected) =>
+        sendRequest(action, args, PORT, tabId, undefined, signal, batchId, onlyConnected), signal);
+      return { content: [{ type: "text" as const, text: JSON.stringify({ result }) }] };
+    } catch (error: unknown) {
+      return { isError: true, content: [{ type: "text" as const, text: formatError(error) }] };
+    }
+  }
 
   // 特殊 tool: vortex_events（合并原三个 __mcp_events_*__ 分支）
   if (toolDef.name === "vortex_events") {

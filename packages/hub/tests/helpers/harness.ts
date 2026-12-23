@@ -120,7 +120,7 @@ export async function connectFakeAgent(
     browserId: opts.browserId,
     serverWireVersion: 2,
     extensionWireVersion: 2,
-    capabilities: ["domain-policy"],
+    capabilities: ["domain-policy", "code-batch-extension-v1", "code-batch-server-v1"],
     ...opts.hello,
   });
 

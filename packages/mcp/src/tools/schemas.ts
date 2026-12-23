@@ -1,6 +1,6 @@
 // packages/mcp/src/tools/schemas.ts
 
-import { COMMIT_KINDS } from "@vortex-browser/shared";
+import { CODE_MAX_TIMEOUT_MS, COMMIT_KINDS } from "@vortex-browser/shared";
 
 /**
  * MCP 2025-03-26+ tool annotations. Optional behavioural hints that
@@ -885,8 +885,28 @@ function domainPolicyTools(): ToolDef[] {
 // 导出
 // ──────────────────────────────────────────────────────────────────────────────
 
+function codeTools(): ToolDef[] {
+  return [{
+    name: "vortex_code",
+    action: "__mcp_code__",
+    cap: "code",
+    description: "Run an isolated async callback: async (vortex, input) => result. Use await vortex.call(action, params) for allowed browser actions. Network and extension APIs are unavailable inside the sandbox.",
+    schema: {
+      type: "object",
+      properties: {
+        source: { type: "string", description: "JavaScript function source; at most 64 KiB." },
+        input: { description: "JSON input passed as the callback's second argument." },
+        timeout: { type: "number", minimum: 1, maximum: CODE_MAX_TIMEOUT_MS, default: 30000 },
+        ...optionalTabId,
+      },
+      required: ["source"],
+    },
+  }];
+}
+
 export function getAllToolDefs(): ToolDef[] {
   return [
+    ...codeTools(),
     ...diagnosticsTools(),
     ...devTools(),
     ...domainPolicyTools(),

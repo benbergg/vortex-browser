@@ -85,6 +85,12 @@
         "policyId": {
           "type": "string"
         },
+        "batchId": {
+          "type": "string"
+        },
+        "batchDeadline": {
+          "type": "number"
+        },
         "strictTab": {
           "type": "boolean"
         }

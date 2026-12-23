@@ -88,6 +88,13 @@ export interface VtxAgentCommand {
   reason?: string;
 }
 
+export interface VtxBatchCancel {
+  type: "batch-cancel";
+  runId: string;
+  sessionId: string;
+  expiresAt: number;
+}
+
 export interface VtxAgentResult {
   type: "agent-result";
   id: string;
@@ -106,6 +113,10 @@ export interface VtxRequest {
   sessionId?: string;
   /** 该请求所属会话当前激活的域名策略 id；无策略/旧端缺失。 */
   policyId?: string;
+  /** Optional hub-validated callback batch scope for an individual bridge action. */
+  batchId?: string;
+  /** Hub-issued absolute expiry, checked again by the native-messaging bridge. */
+  batchDeadline?: number;
   browserId?: string;
   tabIdBackfilled?: boolean;
   strictTab?: boolean;
@@ -145,6 +156,8 @@ export interface NmRequest {
   tabId?: number;
   sessionId?: string;
   policyId?: string;
+  batchId?: string;
+  batchDeadline?: number;
   strictTab?: boolean;
 }
 
@@ -251,4 +264,4 @@ export type NmMessage = NmMessageFromServer | NmMessageFromExtension;
 export type VtxFrameFromClient = VtxHello | VtxRequest | VtxHeartbeat;
 export type VtxFrameToClient = VtxWelcome | VtxNotice | VtxResponse | VtxEvent;
 export type VtxFrameFromAgent = VtxHello | VtxHeartbeat | VtxResponse | VtxEvent | VtxAgentResult | VtxPolicyAck;
-export type VtxFrameToAgent = VtxWelcome | VtxNotice | VtxRequest | VtxAgentCommand | VtxPolicySync;
+export type VtxFrameToAgent = VtxWelcome | VtxNotice | VtxRequest | VtxAgentCommand | VtxPolicySync | VtxBatchCancel;

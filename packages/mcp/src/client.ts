@@ -177,19 +177,39 @@ class VortexClient {
     params: Record<string, unknown>,
     tabId: number | undefined,
     hubTimeoutMs: number,
+    signal?: InstanceType<typeof AbortController>["signal"],
+    batchId?: string,
+    onlyConnected = false,
   ): Promise<VtxResponse> {
-    await this.ensureConnected();
+    if (onlyConnected) {
+      if (this.ws?.readyState !== WebSocket.OPEN) throw new Error("Connection closed before batch cleanup");
+    } else {
+      await this.ensureConnected();
+    }
+    signal?.throwIfAborted();
     const id = `mcp-${++this.requestCounter}-${Date.now()}`;
     // 传输超时比 hub 多一档，让 hub 的 TIMEOUT（带 action 与 hint）先到达调用方，
     // 而不是双方同 deadline 竞 race 后返回本地的 "no response"。
     const transportMs = transportTimeoutFor(hubTimeoutMs);
-    return new Promise<VtxResponse>((resolve, reject) => {
+    let abort: (() => void) | undefined;
+    const result = new Promise<VtxResponse>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`Timeout: no response for ${action} after ${transportMs}ms`));
       }, transportMs);
 
       this.pending.set(id, { resolve, reject, timer });
+      if (signal) {
+        abort = () => {
+          const pending = this.pending.get(id);
+          if (!pending) return;
+          this.pending.delete(id);
+          clearTimeout(pending.timer);
+          reject(signal.reason instanceof Error ? signal.reason : new Error("Request aborted"));
+        };
+        signal.addEventListener("abort", abort, { once: true });
+        if (signal.aborted) { abort(); return; }
+      }
 
       const req: VtxRequest = {
         type: "request",
@@ -199,9 +219,12 @@ class VortexClient {
         sessionId: this.sessionId,
         timeoutMs: hubTimeoutMs,
         ...(tabId != null ? { tabId } : {}),
+        ...(batchId !== undefined ? { batchId } : {}),
       };
       this.ws!.send(JSON.stringify(req));
     });
+    try { return await result; }
+    finally { if (abort) signal?.removeEventListener("abort", abort); }
   }
 
   /**
@@ -215,16 +238,20 @@ class VortexClient {
     tabId?: number,
     hubTimeoutMs?: number,
     maxRetries = 1,
+    signal?: InstanceType<typeof AbortController>["signal"],
+    batchId?: string,
+    onlyConnected = false,
   ): Promise<VtxResponse> {
     // 缺省不能是扁平常量:内层预算 >30s 的 action 会让 hub 先 fire,归因就丢了
     const hubMs = hubTimeoutMs ?? hubDeadlineFor(action, params.timeout as number | undefined);
     let lastErr: unknown;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       try {
-        return await this.requestOnce(action, params, tabId, hubMs);
+        signal?.throwIfAborted();
+        return await this.requestOnce(action, params, tabId, hubMs, signal, batchId, onlyConnected);
       } catch (err) {
         lastErr = err;
-        if (attempt === maxRetries || !isTransient(err)) throw err;
+        if (signal?.aborted || attempt === maxRetries || !isTransient(err)) throw err;
         // 指数退避：500ms, 1000ms, ...
         await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
       }
@@ -245,7 +272,10 @@ export function sendRequest(
   port: number,
   tabId?: number,
   hubTimeoutMs?: number,
+  signal?: InstanceType<typeof AbortController>["signal"],
+  batchId?: string,
+  onlyConnected = false,
 ): Promise<VtxResponse> {
   if (!singleton) singleton = new VortexClient(port);
-  return singleton.request(action, params, tabId, hubTimeoutMs);
+  return singleton.request(action, params, tabId, hubTimeoutMs, signal || onlyConnected ? 0 : 1, signal, batchId, onlyConnected);
 }

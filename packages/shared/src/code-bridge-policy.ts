@@ -1,0 +1,56 @@
+import {
+  type ActionString,
+  TabActions, PageActions, JsActions, DomActions, ContentActions, ConsoleActions,
+  NetworkActions, CaptureActions, StorageActions, KeyboardActions, MouseActions,
+  FramesActions, FileActions, ObserveActions, EventsActions, DiagnosticsActions,
+  QueryActions, VerifyActions, CodeActions, DomainPolicyActions, BrowserActions,
+} from "./actions.js";
+
+/** Every declared action must receive an explicit decision; unknown actions are denied. */
+const BRIDGE_POLICY = {
+  [CodeActions.START]: false, [CodeActions.NEXT]: false, [CodeActions.CANCEL]: false,
+  [DomainPolicyActions.GET]: true, [DomainPolicyActions.SET]: false,
+  [BrowserActions.LIST]: false, [BrowserActions.SELECT]: false,
+  [TabActions.LIST]: false, [TabActions.CREATE]: false, [TabActions.CLOSE]: false,
+  [TabActions.ACTIVATE]: false, [TabActions.GET_INFO]: false,
+  [PageActions.NAVIGATE]: true, [PageActions.RELOAD]: true, [PageActions.BACK]: true,
+  [PageActions.FORWARD]: true, [PageActions.WAIT]: true, [PageActions.INFO]: true,
+  [PageActions.WAIT_FOR_NETWORK_IDLE]: true, [PageActions.WAIT_FOR_XHR_IDLE]: true,
+  [PageActions.SET_VIEWPORT]: false, [PageActions.WAIT_FOR_EXPRESSION]: false,
+  [JsActions.EVALUATE]: false, [JsActions.EVALUATE_ASYNC]: false, [JsActions.CALL_FUNCTION]: false,
+  [DomActions.QUERY]: true, [DomActions.QUERY_ALL]: true, [DomActions.CLICK]: true,
+  [DomActions.TYPE]: true, [DomActions.FILL]: true, [DomActions.SELECT]: true,
+  [DomActions.SCROLL]: true, [DomActions.HOVER]: true, [DomActions.GET_ATTRIBUTE]: true,
+  [DomActions.GET_SCROLL_INFO]: true, [DomActions.WAIT_FOR_MUTATION]: true,
+  [DomActions.WAIT_SETTLED]: true, [DomActions.COMMIT]: true,
+  [DomActions.WATCH_MUTATIONS]: false, [DomActions.UNWATCH_MUTATIONS]: false,
+  [ContentActions.GET_TEXT]: true, [ContentActions.GET_HTML]: true,
+  [ContentActions.GET_ACCESSIBILITY_TREE]: true, [ContentActions.GET_ELEMENT_TEXT]: true,
+  [ContentActions.GET_COMPUTED_STYLE]: true,
+  [ConsoleActions.GET_LOGS]: false, [ConsoleActions.GET_ERRORS]: false,
+  [ConsoleActions.SUBSCRIBE]: false, [ConsoleActions.CLEAR]: false,
+  [NetworkActions.GET_LOGS]: false, [NetworkActions.GET_ERRORS]: false,
+  [NetworkActions.SUBSCRIBE]: false, [NetworkActions.FILTER]: false,
+  [NetworkActions.CLEAR]: false, [NetworkActions.GET_RESPONSE_BODY]: false,
+  [NetworkActions.GET_REQUEST_DETAIL]: false,
+  [CaptureActions.SCREENSHOT]: false, [CaptureActions.ELEMENT]: false,
+  [CaptureActions.GIF_START]: false, [CaptureActions.GIF_STOP]: false, [CaptureActions.GIF_FRAME]: false,
+  [StorageActions.GET_COOKIES]: false, [StorageActions.SET_COOKIE]: false,
+  [StorageActions.DELETE_COOKIE]: false, [StorageActions.GET_LOCAL_STORAGE]: false,
+  [StorageActions.SET_LOCAL_STORAGE]: false, [StorageActions.GET_SESSION_STORAGE]: false,
+  [StorageActions.SET_SESSION_STORAGE]: false, [StorageActions.EXPORT_SESSION]: false,
+  [StorageActions.IMPORT_SESSION]: false,
+  [KeyboardActions.PRESS]: true, [KeyboardActions.SHORTCUT]: true,
+  [MouseActions.CLICK]: true, [MouseActions.DOUBLE_CLICK]: true, [MouseActions.MOVE]: true,
+  [MouseActions.DRAG]: true, [MouseActions.DRAG_ELEMENT]: true,
+  [FramesActions.LIST]: true, [FramesActions.FIND]: true,
+  [FileActions.UPLOAD]: false, [FileActions.DOWNLOAD]: false, [FileActions.GET_DOWNLOADS]: false,
+  [FileActions.ON_DOWNLOAD_COMPLETE]: false,
+  [ObserveActions.SNAPSHOT]: true, [EventsActions.DRAIN]: false,
+  [DiagnosticsActions.VERSION]: false, [QueryActions.QUERY_PAGE]: true,
+  [VerifyActions.ASSERT]: true,
+} satisfies Record<ActionString, boolean>;
+
+export function isCodeBridgeAllowed(action: string): boolean {
+  return Object.hasOwn(BRIDGE_POLICY, action) && BRIDGE_POLICY[action as ActionString];
+}

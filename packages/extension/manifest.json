@@ -38,6 +38,12 @@
     "service_worker": "src/background.ts",
     "type": "module"
   },
+  "sandbox": {
+    "pages": ["sandbox/run.html"]
+  },
+  "content_security_policy": {
+    "sandbox": "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-eval'; connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'"
+  },
   "content_scripts": [
     {
       "matches": [

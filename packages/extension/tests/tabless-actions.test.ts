@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  CodeActions,
   DiagnosticsActions,
   EventsActions,
   TABLESS_ACTIONS as SHARED_TABLESS_ACTIONS,
@@ -16,6 +17,8 @@ const EXPECTED_TABLESS_ACTIONS = [
   TabActions.CREATE,
   DiagnosticsActions.VERSION,
   EventsActions.DRAIN,
+  CodeActions.NEXT,
+  CodeActions.CANCEL,
 ] as const;
 
 describe("extension tableless actions", () => {

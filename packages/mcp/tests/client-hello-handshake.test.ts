@@ -20,6 +20,8 @@ let harness: Harness | null = null;
 async function startFakeHub(opts: {
   sendWelcome?: boolean;
   welcome?: (hello: Record<string, unknown>) => Record<string, unknown>;
+  welcomeDelayMs?: number;
+  closeOnRequest?: boolean;
   response?: (request: Record<string, unknown>) => Record<string, unknown>;
 } = {}): Promise<Harness> {
   const sendWelcome = opts.sendWelcome ?? true;
@@ -36,11 +38,13 @@ async function startFakeHub(opts: {
           const welcome = opts.welcome?.(msg) ?? {
             type: "welcome", wireVersion: 2, hubVersion: "test", sessionId: msg.sessionId,
           };
-          ws.send(JSON.stringify(welcome));
+          if (opts.welcomeDelayMs) setTimeout(() => ws.send(JSON.stringify(welcome)), opts.welcomeDelayMs);
+          else ws.send(JSON.stringify(welcome));
         }
         return;
       }
       // 非 hello 帧一律当请求应答，让 client 的调用能 resolve
+      if (opts.closeOnRequest) { ws.close(); return; }
       ws.send(JSON.stringify(opts.response?.(msg) ?? { id: msg.id, success: true, data: { ok: true } }));
     });
   });
@@ -69,6 +73,34 @@ afterEach(async () => {
 });
 
 describe("MCP client ↔ hub 握手", () => {
+  it("does not send an aborted request after a delayed handshake", async () => {
+    harness = await startFakeHub({ welcomeDelayMs: 100 });
+    const { sendRequest } = await loadClient();
+    const controller = new AbortController();
+    const request = sendRequest("dom.click", {}, harness.port, undefined, undefined, controller.signal);
+    setTimeout(() => controller.abort(new Error("batch timed out")), 20);
+    await expect(request).rejects.toThrow("batch timed out");
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(harness.frames.filter((frame) => frame.type === "request")).toHaveLength(0);
+  });
+
+  it("transmits a batch scope on the actual hub request", async () => {
+    harness = await startFakeHub();
+    const { sendRequest } = await loadClient();
+    const controller = new AbortController();
+    await sendRequest("dom.click", {}, harness.port, 7, undefined, controller.signal, "batch-r1");
+    expect(harness.frames.find((frame) => frame.type === "request")).toMatchObject({ action: "dom.click", tabId: 7, batchId: "batch-r1" });
+  });
+
+  it("does not retry a cancelable action after its connection closes", async () => {
+    harness = await startFakeHub({ closeOnRequest: true });
+    const { sendRequest } = await loadClient();
+    const controller = new AbortController();
+    await expect(sendRequest("dom.click", {}, harness.port, undefined, undefined, controller.signal)).rejects.toThrow();
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    expect(harness.frames.filter((frame) => frame.type === "request")).toHaveLength(1);
+  });
+
   it.each(errorConformanceCases)("preserves the shared $name error payload", async ({ error }) => {
     harness = await startFakeHub({ response: (request) => ({ type: "response", id: request.id, action: request.action, error }) });
     const { sendRequest } = await loadClient();

@@ -469,9 +469,9 @@ describe("dispatchNewTool", () => {
     expect(result).toBeNull();
   });
 
-  it("工具总数应为 38", async () => {
-    // internal 列表包含 cap:policy 的 vortex_domain_policy；默认公开面不变。
+  it("工具总数应为 39", async () => {
+    // internal 列表包含 cap:policy 与 cap:code 工具；默认公开面不变。
     const { getAllToolDefs } = await import("../src/tools/schemas.js");
-    expect(getAllToolDefs().length).toBe(38);
+    expect(getAllToolDefs().length).toBe(39);
   });
 });
