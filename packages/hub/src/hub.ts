@@ -19,6 +19,7 @@ import { jsonBodyErrorHandler } from "./json-body-error.js";
 import { WsHub } from "./ws-hub.js";
 import type { PendingTable } from "./pending.js";
 import { getOrCreateVirtualSession as getOrCreateVirtualSessionEntry } from "./virtual-session.js";
+import { isBrowserWireCompatible } from "./wire-gate.js";
 
 export interface HubOptions {
   port?: number;
@@ -85,7 +86,8 @@ export async function createHub(options: HubOptions = {}): Promise<HubHandle> {
     if (options.sink !== undefined) session.sink = options.sink;
     if (options.browserPref !== undefined) {
       session.browserPref = options.browserPref;
-      const preferred = options.browserPref ? matchBrowser(options.browserPref, browsers) : null;
+      const matchedPreferred = options.browserPref ? matchBrowser(options.browserPref, browsers) : null;
+      const preferred = matchedPreferred && isBrowserWireCompatible(matchedPreferred) ? matchedPreferred : null;
       if (preferred && existing && session.browserId !== preferred.browserId) {
         router.rebindSession(session, preferred.browserId);
       } else if (preferred) {
@@ -140,11 +142,12 @@ export async function createHub(options: HubOptions = {}): Promise<HubHandle> {
     onVirtualSessionRemoved: (session) => router.cleanupSession(session),
     virtualSessionIdleMs: options.virtualSessionIdleMs,
     virtualSessionRequestTimeoutMs: options.virtualSessionRequestTimeoutMs,
+    onWarn: options.onWarn,
   }));
   // 必须注册在路由之后：body-parser 的解析错误发生在 express.json() 那一步，
   // 但 Express 的错误中间件只在它之后的栈里查找，故顺序不能颠倒。
   app.use(jsonBodyErrorHandler);
-  wsHub = new WsHub({ httpServer, sessions, browsers, router, now, hubVersion });
+  wsHub = new WsHub({ httpServer, sessions, browsers, router, now, hubVersion, onWarn: options.onWarn });
   const port = await listen(httpServer, options.port ?? 0);
   return {
     port,

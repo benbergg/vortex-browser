@@ -1,4 +1,4 @@
-import type { VtxRequest } from "@vortex-browser/shared";
+import type { VtxRequest, WireCompatibility } from "@vortex-browser/shared";
 import type { WebSocket } from "ws";
 import { compareBrowsers, matchBrowser } from "./browser-match.js";
 
@@ -9,6 +9,11 @@ export interface BrowserEntry {
   ws: WebSocket | undefined;
   peerVersion: string;
   extensionVersion?: string;
+  /** browser-agent hello 携带的 server/extension wire 版本及判定结果（health 证据）。 */
+  serverWireVersion?: number;
+  extensionWireVersion?: number;
+  wireCompatible?: boolean;
+  wireVerdict?: { server: WireCompatibility; extension: WireCompatibility };
   buildStamp?: string;
   extDist?: string;
   repoRoot?: string;
@@ -127,14 +132,24 @@ export function allocate(
   s: SessionEntry,
   browsers: BrowserMapLike,
 ): string | null {
+  const compatible = (b: BrowserEntry): boolean => b.wireCompatible !== false;
   // 有偏好就每次现算，不降级到别的浏览器，避免静默跑错
-  if (s.browserPref) return matchBrowser(s.browserPref, browsers)?.browserId ?? null;
-  // 粘性绑定优先保持不动。
-  if (s.browserId && browsers.has(s.browserId)) return s.browserId;
+  if (s.browserPref) {
+    const matched = matchBrowser(s.browserPref, browsers);
+    return matched && compatible(matched) ? matched.browserId : null;
+  }
+  // 粘性绑定优先保持不动（不兼容 wire 的浏览器不参与分配）。
+  if (s.browserId) {
+    const bound = [...browsers.values()].find((b) => b.browserId === s.browserId);
+    if (bound && compatible(bound)) return bound.browserId;
+  }
   // 原浏览器复归时优先恢复，保护 tab 状态。
-  if (s.lastBrowserId && browsers.has(s.lastBrowserId)) return s.lastBrowserId;
+  if (s.lastBrowserId) {
+    const last = [...browsers.values()].find((b) => b.browserId === s.lastBrowserId);
+    if (last && compatible(last)) return last.browserId;
+  }
 
-  const cands = [...browsers.values()].filter((b) => b.nmConnected);
+  const cands = [...browsers.values()].filter((b) => b.nmConnected && compatible(b));
   if (cands.length === 0) return null;
   cands.sort(compareBrowsers);
   return cands[0].browserId;

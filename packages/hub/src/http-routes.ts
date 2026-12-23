@@ -8,7 +8,11 @@ import {
   type VtxAgentResult,
   type VtxErrorPayload,
   hubDeadlineFor,
+  negotiateWireCompatibility,
   transportTimeoutFor,
+  VTX_WIRE_RANGE,
+  VTX_WIRE_VERSION,
+  VTX_WIRE_VERSION_HEADER,
   type VtxRequest,
   type VtxResponse,
 } from "@vortex-browser/shared";
@@ -17,6 +21,7 @@ import type { BrowserRegistry, SessionEntry, SessionRegistry } from "./registry.
 import { matchBrowser } from "./browser-match.js";
 import { RPC_TIMEOUT_HINT } from "./error-hints.js";
 import { sweepIdleVirtualSessions } from "./virtual-session.js";
+import { clientWireIncompatible } from "./wire-gate.js";
 
 const DEFAULT_VIRTUAL_SESSION_IDLE_MS = 10 * 60_000;
 
@@ -28,6 +33,7 @@ export function httpWaiterMsFor(action: string, callerTimeoutMs?: number): numbe
   return transportTimeoutFor(hubDeadlineFor(action, callerTimeoutMs));
 }
 let httpRequestCounter = 0;
+const legacyWireHeaderWarned = new WeakSet<object>();
 
 interface HttpWaiter {
   resolve: (response: VtxResponse) => void;
@@ -54,6 +60,7 @@ export interface HubRouteOptions {
   onVirtualSessionRemoved?: (session: SessionEntry) => void;
   virtualSessionIdleMs?: number;
   virtualSessionRequestTimeoutMs?: number;
+  onWarn?: (message: string, details: object) => void;
 }
 
 export function createHttpRoutes(options: HubRouteOptions): Router {
@@ -68,6 +75,9 @@ export function createHttpRoutes(options: HubRouteOptions): Router {
           label: browser.label,
           nmConnected: browser.nmConnected,
           extensionVersion: browser.extensionVersion ?? null,
+          serverWireVersion: browser.serverWireVersion ?? null,
+          extensionWireVersion: browser.extensionWireVersion ?? null,
+          wireCompatible: browser.wireCompatible !== false,
           buildStamp: browser.buildStamp ?? null,
           extDist: browser.extDist ?? null,
           sessions: [...browser.sessions].sort(),
@@ -114,6 +124,27 @@ export function createHttpRoutes(options: HubRouteOptions): Router {
 
     const params = { ...body };
     delete params.tabId;
+    const wireHeader = req.get(VTX_WIRE_VERSION_HEADER);
+    let clientWireVersion = VTX_WIRE_VERSION;
+    if (wireHeader === undefined) {
+      if (!legacyWireHeaderWarned.has(options)) {
+        legacyWireHeaderWarned.add(options);
+        (options.onWarn ?? ((message, details) => console.warn(`[hub] ${message}`, details)))(
+          "legacy HTTP request without wire version header accepted",
+          { header: VTX_WIRE_VERSION_HEADER },
+        );
+      }
+    } else {
+      const trimmed = wireHeader.trim();
+      const reported: number | string = /^\d+$/.test(trimmed) ? Number(trimmed) : trimmed;
+      const verdict = negotiateWireCompatibility(VTX_WIRE_RANGE, reported);
+      if (verdict !== "compatible") {
+        const error = clientWireIncompatible(reported, verdict, "HTTP client");
+        sendError(res, 400, error.code, error.message, error);
+        return;
+      }
+      clientWireVersion = reported as number;
+    }
     const sessionHeader = req.get("x-vortex-session");
     const sessionName = sessionHeader && sessionHeader.length > 0
       ? sessionHeader
@@ -121,6 +152,7 @@ export function createHttpRoutes(options: HubRouteOptions): Router {
     const preferredBrowser = req.get("x-vortex-browser") || undefined;
     // 不带 browser 头 = 本次无偏好，须解除既有偏好
     const session = options.getVirtualSession(sessionName, preferredBrowser);
+    session.wireVersion = clientWireVersion;
     const action = `${req.params.ns}.${req.params.method}`;
     // 不写 timeoutMs:hub 自己按 action 兜底,写死会盖掉部署方显式配置的 requestTimeoutMs
     const request: VtxRequest = {
@@ -391,6 +423,7 @@ function sendHttpResponse(res: Response, response: VtxResponse): void {
 
 function statusForError(code: VtxErrorPayload["code"]): number {
   if (code === VtxErrorCode.INVALID_PARAMS) return 400;
+  if (code === VtxErrorCode.WIRE_VERSION_INCOMPATIBLE) return 400;
   if (code === VtxErrorCode.TAB_NOT_FOUND) return 404;
   if (code === VtxErrorCode.EXTENSION_NOT_CONNECTED) return 503;
   if (code === VtxErrorCode.TIMEOUT) return 504;

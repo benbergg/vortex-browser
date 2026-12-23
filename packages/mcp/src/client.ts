@@ -5,6 +5,7 @@ import {
   transportTimeoutFor,
   VtxEventType,
   VTX_WIRE_VERSION,
+  welcomeWireCompatibility,
 } from "@vortex-browser/shared";
 import { eventStore } from "./lib/event-store.js";
 import { currentSessionId } from "./lib/session-id.js";
@@ -89,6 +90,26 @@ class VortexClient {
         try {
           const msg = JSON.parse(data.toString());
           if (msg.type === "welcome") {
+            const compat = welcomeWireCompatibility(msg, VTX_WIRE_VERSION);
+            if (compat.verdict !== "compatible") {
+              const incompatible = new Error(
+                `Wire protocol incompatible: client wire version ${VTX_WIRE_VERSION}, ` +
+                `hub supports ${compat.min ?? "unknown"}-${compat.max ?? "unknown"} ` +
+                `(hub wireVersion=${String(msg.wireVersion)}, verdict=${compat.verdict}). ` +
+                "Update and restart the hub and MCP client to compatible versions.",
+              );
+              if (!settled) {
+                settled = true;
+                this.connecting = null;
+                clearTimeout(connectTimeout);
+                clearTimeout(welcomeTimer);
+                ws.close();
+                reject(incompatible);
+              } else {
+                ws.close();
+              }
+              return;
+            }
             ready();
             return;
           }

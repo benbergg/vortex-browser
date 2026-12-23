@@ -7,6 +7,8 @@ import WebSocket, { WebSocketServer } from "ws";
 import {
   classifyFromAgent,
   classifyFromClient,
+  VTX_WIRE_MAX_VERSION,
+  VTX_WIRE_MIN_VERSION,
   VTX_WIRE_VERSION,
   type VtxHello,
   type VtxNotice,
@@ -15,6 +17,7 @@ import {
 import { type BrowserEntry, BrowserRegistry, type SessionEntry, SessionRegistry } from "./registry.js";
 import { matchBrowser } from "./browser-match.js";
 import { HubRouter } from "./router.js";
+import { browserWireVerdict } from "./wire-gate.js";
 
 const HEARTBEAT_INTERVAL_MS = 15_000;
 
@@ -30,6 +33,7 @@ export interface WsHubOptions {
   router: HubRouter;
   now?: () => number;
   hubVersion?: string;
+  onWarn?: (message: string, details: object) => void;
 }
 
 export class WsHub {
@@ -39,6 +43,7 @@ export class WsHub {
   private readonly router: HubRouter;
   private readonly now: () => number;
   private readonly hubVersion: string;
+  private readonly onWarn: (message: string, details: object) => void;
   private readonly peers = new WeakMap<WebSocket, Peer>();
   private readonly heartbeatTimers = new Map<WebSocket, ReturnType<typeof setInterval>>();
 
@@ -48,6 +53,7 @@ export class WsHub {
     this.router = options.router;
     this.now = options.now ?? Date.now;
     this.hubVersion = options.hubVersion ?? "1.0.0";
+    this.onWarn = options.onWarn ?? ((message, details) => console.warn(`[hub] ${message}`, details));
     this.wss = new WebSocketServer({ server: options.httpServer, path: "/ws" });
     this.wss.on("error", () => {});
     this.wss.on("connection", (ws) => this.attach(ws));
@@ -127,6 +133,7 @@ export class WsHub {
     }
     const hello = raw.role === "browser-agent" ? classifyFromAgent(raw) : classifyFromClient(raw);
     if (!hello || hello.type !== "hello") {
+      this.onWarn("ws hello rejected", { role: raw.role ?? null, wireVersion: raw.wireVersion ?? null });
       ws.close(1008, "invalid hello");
       return undefined;
     }
@@ -190,6 +197,8 @@ export class WsHub {
     const welcome: VtxWelcome = {
       type: "welcome",
       wireVersion: VTX_WIRE_VERSION,
+      minWireVersion: VTX_WIRE_MIN_VERSION,
+      maxWireVersion: VTX_WIRE_MAX_VERSION,
       hubVersion: this.hubVersion,
       sessionId,
       assignedBrowserId,
@@ -240,9 +249,27 @@ export class WsHub {
     entry.repoRoot = hello.repoRoot ?? entry.repoRoot;
     entry.lastSeenAt = this.now();
     entry.nmConnected = true;
+    const wireVerdict = browserWireVerdict({
+      serverWireVersion: typeof hello.serverWireVersion === "number" ? hello.serverWireVersion : undefined,
+      extensionWireVersion: typeof hello.extensionWireVersion === "number" ? hello.extensionWireVersion : undefined,
+    });
+    entry.serverWireVersion = typeof hello.serverWireVersion === "number" ? hello.serverWireVersion : undefined;
+    entry.extensionWireVersion = typeof hello.extensionWireVersion === "number" ? hello.extensionWireVersion : undefined;
+    entry.wireVerdict = wireVerdict;
+    entry.wireCompatible = wireVerdict.server === "compatible" && wireVerdict.extension === "compatible";
+    if (!entry.wireCompatible) {
+      this.onWarn("browser-agent wire version incompatible", {
+        browserId,
+        serverWireVersion: hello.serverWireVersion ?? null,
+        extensionWireVersion: hello.extensionWireVersion ?? null,
+        verdict: wireVerdict,
+      });
+    }
     ws.send(JSON.stringify({
       type: "welcome",
       wireVersion: VTX_WIRE_VERSION,
+      minWireVersion: VTX_WIRE_MIN_VERSION,
+      maxWireVersion: VTX_WIRE_MAX_VERSION,
       hubVersion: this.hubVersion,
       browserId,
     } satisfies VtxWelcome));

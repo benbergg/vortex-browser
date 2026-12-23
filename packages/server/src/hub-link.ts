@@ -245,6 +245,8 @@ export class HubLink {
       role: "browser-agent",
       browserId: this.nativeHello.browserId,
       extensionVersion: this.nativeHello.extensionVersion || this.extensionVersion,
+      extensionWireVersion: this.nativeHello.wireVersion,
+      serverWireVersion: VTX_WIRE_VERSION,
       ...(buildStamp ? { buildStamp } : {}),
       ...(this.nativeHello.label ? { label: this.nativeHello.label } : {}),
       extDist: this.extensionDist,

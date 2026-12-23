@@ -16,7 +16,10 @@ interface Harness {
 
 let harness: Harness | null = null;
 
-async function startFakeHub(opts: { sendWelcome?: boolean } = {}): Promise<Harness> {
+async function startFakeHub(opts: {
+  sendWelcome?: boolean;
+  welcome?: (hello: Record<string, unknown>) => Record<string, unknown>;
+} = {}): Promise<Harness> {
   const sendWelcome = opts.sendWelcome ?? true;
   const wss = new WebSocketServer({ port: 0, path: "/ws" });
   const frames: Record<string, unknown>[] = [];
@@ -28,7 +31,10 @@ async function startFakeHub(opts: { sendWelcome?: boolean } = {}): Promise<Harne
       frames.push(msg);
       if (msg.type === "hello") {
         if (sendWelcome) {
-          ws.send(JSON.stringify({ type: "welcome", wireVersion: 2, hubVersion: "test", sessionId: msg.sessionId }));
+          const welcome = opts.welcome?.(msg) ?? {
+            type: "welcome", wireVersion: 2, hubVersion: "test", sessionId: msg.sessionId,
+          };
+          ws.send(JSON.stringify(welcome));
         }
         return;
       }
@@ -98,6 +104,44 @@ describe("MCP client ↔ hub 握手", () => {
     const req = harness.frames.find((f) => f.action === "tab.list");
     expect(req).toBeDefined();
     expect(req!.sessionId).toBe(hello.sessionId);
+  });
+
+  it("welcome 的兼容区间不包含客户端版本时抛可读错误", async () => {
+    harness = await startFakeHub({
+      welcome: (hello) => ({
+        type: "welcome",
+        wireVersion: 3,
+        minWireVersion: 3,
+        maxWireVersion: 3,
+        hubVersion: "test",
+        sessionId: hello.sessionId,
+      }),
+    });
+    const { sendRequest } = await loadClient();
+
+    const error = await sendRequest("tab.list", {}, harness.port).catch((value) => value);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/Wire protocol incompatible/);
+    expect((error as Error).message).toContain("client wire version 2");
+    expect((error as Error).message).toContain("3-3");
+    expect((error as Error).message).toMatch(/Update and restart/);
+  });
+
+  it("welcome 带兼容区间且包含客户端版本时正常握手", async () => {
+    harness = await startFakeHub({
+      welcome: (hello) => ({
+        type: "welcome",
+        wireVersion: 2,
+        minWireVersion: 2,
+        maxWireVersion: 2,
+        hubVersion: "test",
+        sessionId: hello.sessionId,
+      }),
+    });
+    const { sendRequest } = await loadClient();
+
+    const res = await sendRequest("tab.list", {}, harness.port);
+    expect(res.success).toBe(true);
   });
 
   it("同一进程内多次调用只握手一次", async () => {

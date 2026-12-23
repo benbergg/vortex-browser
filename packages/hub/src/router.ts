@@ -5,6 +5,7 @@
 import {
   clampHubTimeout,
   hubDeadlineFor,
+  negotiateWireCompatibility,
   VtxErrorCode,
   VtxEventType,
   vtxError,
@@ -28,6 +29,12 @@ import { RPC_TIMEOUT_HINT } from "./error-hints.js";
 import { BROWSER_CONTROL_ACTIONS, listBrowsers } from "./browser-control.js";
 import { PendingTable, type HubPending } from "./pending.js";
 import { prepareRequestWithState, shouldBecomeCurrentAfterCreate } from "./tab-ownership.js";
+import {
+  browserWireIncompatible,
+  clientWireIncompatible,
+  HUB_WIRE_RANGE,
+  isBrowserWireCompatible,
+} from "./wire-gate.js";
 
 export const REQUEST_TIMEOUT_MS = 30_000;
 export const REBIND_GRACE_MS = 15_000;
@@ -115,6 +122,16 @@ export class HubRouter {
       }
       return;
     }
+    const session = this.sessions.get(sessionId);
+    if (session) {
+      const verdict = negotiateWireCompatibility(HUB_WIRE_RANGE, session.wireVersion);
+      if (verdict !== "compatible") {
+        this.sendResponse(sessionId, request, session.browserId ?? "", {
+          error: clientWireIncompatible(session.wireVersion, verdict, "client"),
+        });
+        return;
+      }
+    }
     if (BROWSER_CONTROL_ACTIONS.has(request.action)) {
       this.handleBrowserControl(sessionId, request);
       return;
@@ -151,6 +168,12 @@ export class HubRouter {
           noBrowserMessage(pref, this.browsers),
           noBrowserHint(pref, this.browsers),
         ),
+      });
+      return;
+    }
+    if (!isBrowserWireCompatible(matched)) {
+      this.sendResponse(sessionId, request, matched.browserId, {
+        error: browserWireIncompatible(matched),
       });
       return;
     }
@@ -238,6 +261,10 @@ export class HubRouter {
     const browserId = this.ensureBrowser(session, request);
     if (!browserId) return;
     const browser = this.browsers.get(browserId);
+    if (browser && !isBrowserWireCompatible(browser)) {
+      this.sendResponse(sessionId, request, browserId, { error: browserWireIncompatible(browser) });
+      return;
+    }
     if (!browser?.ws) {
       this.bufferOrFail(session, request);
       return;
@@ -408,7 +435,7 @@ export class HubRouter {
     this.lostBrowsers.delete(entry.browserId);
     this.browsers.set(next);
 
-    if (restored) {
+    if (restored && isBrowserWireCompatible(next)) {
       for (const sessionId of next.sessions) {
         const session = this.sessions.get(sessionId);
         if (!session || session.lastBrowserId !== entry.browserId) continue;
@@ -420,6 +447,15 @@ export class HubRouter {
           browserLabel: entry.label,
         });
         this.flushBuffer(session);
+      }
+    } else if (restored) {
+      // 不兼容 wire 的浏览器复归：不恢复绑定，后续请求由 ensureBrowser 报 WIRE_VERSION_INCOMPATIBLE
+      for (const sessionId of next.sessions) {
+        const session = this.sessions.get(sessionId);
+        if (!session) continue;
+        this.clearSessionBinding(session, entry.browserId);
+        session.browserId = null;
+        session.rebindUntil = 0;
       }
     }
     this.assignWaitingSessions(entry.browserId);
@@ -563,13 +599,29 @@ export class HubRouter {
 
   private ensureBrowser(session: SessionEntry, request: VtxRequest): string | null {
     // 只认还在册的绑定；指向已消失的 browserId 时必须放行到重新分配，否则该 session 永久 503
-    if (session.browserId && this.browsers.has(session.browserId)) return session.browserId;
+    if (session.browserId && this.browsers.has(session.browserId)) {
+      const bound = this.browsers.get(session.browserId)!;
+      if (!isBrowserWireCompatible(bound)) {
+        this.sendResponse(session.sessionId, request, bound.browserId, {
+          error: browserWireIncompatible(bound),
+        });
+        return null;
+      }
+      return session.browserId;
+    }
     if (session.rebindUntil > this.now()) {
       this.bufferOrFail(session, request);
       return null;
     }
     const browserId = this.assignSession(session);
     if (browserId) return browserId;
+    const blocked = this.incompatibleBrowserFor(session);
+    if (blocked) {
+      this.sendResponse(session.sessionId, request, blocked.browserId, {
+        error: browserWireIncompatible(blocked),
+      });
+      return null;
+    }
     this.sendResponse(session.sessionId, request, "", {
       error: this.error(
         VtxErrorCode.EXTENSION_NOT_CONNECTED,
@@ -578,6 +630,21 @@ export class HubRouter {
       ),
     });
     return null;
+  }
+
+  /** 分配失败时找出应作为证据上报的不兼容浏览器，避免静默降级为「没有浏览器」。 */
+  private incompatibleBrowserFor(session: SessionEntry): BrowserEntry | undefined {
+    const all = [...this.browsers.values()].filter((browser) => !isBrowserWireCompatible(browser));
+    if (all.length === 0) return undefined;
+    if (session.browserPref) {
+      const preferred = matchBrowser(session.browserPref, this.browsers);
+      return preferred && !isBrowserWireCompatible(preferred) ? preferred : undefined;
+    }
+    if (session.lastBrowserId) {
+      const last = all.find((browser) => browser.browserId === session.lastBrowserId);
+      if (last) return last;
+    }
+    return all[0];
   }
 
   private bindSession(session: SessionEntry, browserId: string, notify: boolean): void {

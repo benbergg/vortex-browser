@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyFromAgent, classifyFromClient, isLegacyRequest } from "../src/wire.js";
+import { classifyFromAgent, classifyFromClient, isLegacyRequest, negotiateWireCompatibility, welcomeWireCompatibility } from "../src/wire.js";
 
 describe("classifyFromClient", () => {
   it("classifies an MCP hello", () => {
@@ -95,5 +95,55 @@ describe("isLegacyRequest", () => {
     expect(isLegacyRequest({ type: "request", action: "page.navigate", id: "mcp-1-123" })).toBe(false);
     expect(isLegacyRequest({ action: 123, id: "x" })).toBe(false);
     expect(isLegacyRequest({ action: "x" })).toBe(false);
+  });
+});
+
+describe("negotiateWireCompatibility", () => {
+  const range = { min: 2, max: 3 };
+
+  it.each([
+    [2, "compatible"],
+    [3, "compatible"],
+    [1, "incompatible-below"],
+    [4, "incompatible-above"],
+  ] as const)("reports %s as %s for range 2-3", (reported, expected) => {
+    expect(negotiateWireCompatibility(range, reported)).toBe(expected);
+  });
+
+  it("treats missing and null as unknown-missing", () => {
+    expect(negotiateWireCompatibility(range, undefined)).toBe("unknown-missing");
+    expect(negotiateWireCompatibility(range, null)).toBe("unknown-missing");
+  });
+
+  it.each(["2", 0, -1, 2.5, Number.NaN, Number.POSITIVE_INFINITY, {}, []])(
+    "treats %p as unknown-unreadable",
+    (reported) => {
+      expect(negotiateWireCompatibility(range, reported)).toBe("unknown-unreadable");
+    },
+  );
+
+  it("accepts both boundaries of a single-version range", () => {
+    expect(negotiateWireCompatibility({ min: 2, max: 2 }, 2)).toBe("compatible");
+  });
+});
+
+describe("welcomeWireCompatibility", () => {
+  it("uses min/max range when present", () => {
+    expect(welcomeWireCompatibility({ wireVersion: 2, minWireVersion: 2, maxWireVersion: 3 }, 3)).toEqual({
+      verdict: "compatible", min: 2, max: 3,
+    });
+    expect(welcomeWireCompatibility({ wireVersion: 3, minWireVersion: 3, maxWireVersion: 3 }, 2).verdict).toBe("incompatible-below");
+    expect(welcomeWireCompatibility({ wireVersion: 1, minWireVersion: 1, maxWireVersion: 1 }, 2).verdict).toBe("incompatible-above");
+  });
+
+  it("falls back to single-point wireVersion for a legacy hub welcome", () => {
+    expect(welcomeWireCompatibility({ wireVersion: 2 }, 2)).toEqual({ verdict: "compatible", min: 2, max: 2 });
+    expect(welcomeWireCompatibility({ wireVersion: 3 }, 2).verdict).toBe("incompatible-below");
+  });
+
+  it("reports missing or unreadable welcome versions without claiming compatibility", () => {
+    expect(welcomeWireCompatibility({}, 2).verdict).toBe("unknown-missing");
+    expect(welcomeWireCompatibility({ minWireVersion: "2", maxWireVersion: 2 }, 2).verdict).toBe("unknown-unreadable");
+    expect(welcomeWireCompatibility({ minWireVersion: 3, maxWireVersion: 2 }, 2).verdict).toBe("unknown-unreadable");
   });
 });

@@ -57,10 +57,9 @@ describe("VtxError", () => {
 });
 
 describe("VtxErrorCode enum", () => {
-  // 49 = 48 + REQUEST_NOT_FOUND（D-1b, 2026-11-20）。
-  // target 非法 CSS 此前被 probe 吞成可重试的 NOT_ATTACHED，空转满 timeout 后抛反方向的 "detached from DOM" 诊断。
-  it("includes all 49 error codes (24 base + 2 组件 + 10 L2 + 9 L3 + 2 L4 + 1 act-verify + 1 debug-read)", () => {
-    expect(Object.keys(VtxErrorCode)).toHaveLength(49);
+  // 50 = 49 + WIRE_VERSION_INCOMPATIBLE（阶段 1 wire 兼容门）。
+  it("includes all 50 error codes (24 base + 2 组件 + 10 L2 + 9 L3 + 2 L4 + 1 act-verify + 1 debug-read + 1 wire)", () => {
+    expect(Object.keys(VtxErrorCode)).toHaveLength(50);
   });
 
   it("each constant equals its own string value (self-describing)", () => {

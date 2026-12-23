@@ -4,8 +4,10 @@
 import WebSocket from "ws";
 import {
   VTX_WIRE_VERSION,
+  VTX_WIRE_VERSION_HEADER,
   hubDeadlineFor,
   transportTimeoutFor,
+  welcomeWireCompatibility,
   type VtxEvent,
   type VtxRequest,
   type VtxResponse,
@@ -156,6 +158,7 @@ export async function sendRequest(
     headers: {
       "content-type": "application/json",
       "x-vortex-session": resolveSessionName(opts.session),
+      [VTX_WIRE_VERSION_HEADER]: String(VTX_WIRE_VERSION),
       ...(opts.tabId != null ? { "x-vortex-tab": String(opts.tabId) } : {}),
     },
     body: JSON.stringify(params),
@@ -229,6 +232,16 @@ export function subscribe(
       if (!isRecord(message)) return;
 
       if (message.type === "welcome" && !requestSent) {
+        const compat = welcomeWireCompatibility(message, VTX_WIRE_VERSION);
+        if (compat.verdict !== "compatible") {
+          fail(new Error(
+            `Wire protocol incompatible: client wire version ${VTX_WIRE_VERSION}, ` +
+            `hub supports ${compat.min ?? "unknown"}-${compat.max ?? "unknown"} ` +
+            `(hub wireVersion=${String(message.wireVersion)}, verdict=${compat.verdict}). ` +
+            "Update and restart the hub and CLI to compatible versions.",
+          ));
+          return;
+        }
         requestSent = true;
         const request: VtxRequest = {
           type: "request",

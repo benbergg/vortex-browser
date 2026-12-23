@@ -285,6 +285,10 @@ export const DEFAULT_ERROR_META: Record<VtxErrorCode, VtxErrorMeta> = {
     hint: "Vortex extension is not connected. Ensure the target browser (Chrome / Edge / …) is open with the vortex extension enabled, then call vortex_observe to re-check connectivity. Set VORTEX_BROWSER to pin a specific browser.",
     recoverable: false,
   },
+  WIRE_VERSION_INCOMPATIBLE: {
+    hint: "Wire protocol version mismatch between client/agent and hub; the error message carries the reported versions and supported range. Update and restart both ends to a compatible version, then retry the action.",
+    recoverable: false,
+  },
   INVALID_PARAMS: {
     hint: "Invalid parameters. Check the tool schema for required fields and value constraints, then retry with corrected arguments.",
     recoverable: false,

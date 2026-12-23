@@ -77,10 +77,32 @@ describe("sendRequest", () => {
     expect(requestUrl).toBe("/api/page/navigate");
     expect(requestHeaders?.["content-type"]).toContain("application/json");
     expect(requestHeaders?.["x-vortex-session"]).toBe("session-a");
+    expect(requestHeaders?.["x-vortex-wire-version"]).toBe(String(VTX_WIRE_VERSION));
     expect(requestHeaders?.["x-vortex-tab"]).toBe("42");
     expect(JSON.parse(requestBody!)).toEqual({ url: "https://example.test", active: true });
     expect(result).toMatchObject({ action: "page.navigate", result: { ok: true } });
     expect(result.id).toEqual(expect.any(String));
+  });
+
+  it("renders WIRE_VERSION_INCOMPATIBLE payload code and hint from a 400 response", async () => {
+    const baseUrl = await startHttpServer((_request, response) => {
+      response.statusCode = 400;
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({
+        message: "HTTP client wire version 1 is incompatible with this hub",
+        error: {
+          code: "WIRE_VERSION_INCOMPATIBLE",
+          message: "HTTP client wire version 1 is incompatible with this hub",
+          hint: "Update and restart both ends, then retry the action.",
+          recoverable: false,
+        },
+      }));
+    });
+
+    const error = await sendRequest("tab.list", {}, { port: 0, baseUrl }).catch((value) => value);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("WIRE_VERSION_INCOMPATIBLE");
+    expect((error as Error).message).toContain("Update and restart both ends");
   });
 
   it("preserves the exact message from a non-2xx JSON response", async () => {
@@ -249,6 +271,53 @@ describe("client transport boundaries", () => {
 
       await waitFor(() => closures.length === 1);
       expect(closures[0]).toContain("session-replaced");
+    } finally {
+      clientSocket?.terminate();
+      await new Promise<void>((resolve, reject) => {
+        socketServer.close((error) => error ? reject(error) : resolve());
+      });
+    }
+  });
+
+  it("rejects a welcome whose wire range excludes the CLI version", async () => {
+    const socketServer = new WebSocketServer({ host: "127.0.0.1", port: 0, path: "/ws" });
+    let clientSocket: WebSocket | undefined;
+    const requests: Array<Record<string, unknown>> = [];
+    await new Promise<void>((resolve, reject) => {
+      socketServer.once("listening", () => resolve());
+      socketServer.once("error", reject);
+    });
+    socketServer.on("connection", (socket) => {
+      clientSocket = socket;
+      socket.on("message", (payload) => {
+        const frame = JSON.parse(payload.toString()) as Record<string, unknown>;
+        if (frame.type === "request") requests.push(frame);
+        if (frame.type === "hello") {
+          socket.send(JSON.stringify({
+            type: "welcome",
+            wireVersion: 3,
+            minWireVersion: 3,
+            maxWireVersion: 3,
+            hubVersion: "test",
+          }));
+        }
+      });
+    });
+    const address = socketServer.address();
+    if (!address || typeof address === "string") throw new Error("WebSocket server did not expose a TCP address");
+    try {
+      const error = await subscribe("console.subscribe", {}, {
+        port: 0,
+        baseUrl: `http://127.0.0.1:${address.port}`,
+        session: "session-bad-wire",
+        onEvent: () => {},
+      }).catch((value) => value);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toMatch(/Wire protocol incompatible/);
+      expect((error as Error).message).toContain("client wire version 2");
+      expect((error as Error).message).toContain("3-3");
+      expect((error as Error).message).toMatch(/Update and restart/);
+      expect(requests).toHaveLength(0);
     } finally {
       clientSocket?.terminate();
       await new Promise<void>((resolve, reject) => {

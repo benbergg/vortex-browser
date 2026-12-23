@@ -72,7 +72,7 @@ export async function connectFakeAgent(
     browserId: string;
     tabs?: RawTab[];
     handle?: (req: VtxRequest) => VtxResponse | Promise<VtxResponse>;
-    hello?: Partial<Pick<VtxHello, "label" | "peerVersion" | "extensionVersion" | "buildStamp" | "extDist" | "repoRoot">>;
+    hello?: Partial<Pick<VtxHello, "label" | "peerVersion" | "extensionVersion" | "serverWireVersion" | "extensionWireVersion" | "buildStamp" | "extDist" | "repoRoot">>;
   },
 ): Promise<FakeAgent> {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
@@ -104,6 +104,8 @@ export async function connectFakeAgent(
     wireVersion: 2,
     role: "browser-agent",
     browserId: opts.browserId,
+    serverWireVersion: 2,
+    extensionWireVersion: 2,
     ...opts.hello,
   });
 

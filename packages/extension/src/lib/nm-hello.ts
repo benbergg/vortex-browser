@@ -2,6 +2,7 @@
  * Author: qingwa
  * Description: Builds and sends the extension identity frame over native messaging.
  */
+import { VTX_WIRE_VERSION } from "@vortex-browser/shared";
 import type { NativeMessagingClient } from "./native-messaging.js";
 import { getBrowserId } from "./browser-id.js";
 import { detectBrowserLabel } from "./browser-label.js";
@@ -24,6 +25,7 @@ export async function sendNmHello(
     browserId,
     label: currentBrowserLabel(),
     extensionVersion: EXTENSION_VERSION,
+    wireVersion: VTX_WIRE_VERSION,
     buildStamp: BUILD_STAMP,
   });
 }

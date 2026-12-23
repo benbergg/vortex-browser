@@ -2,6 +2,25 @@ import type { VtxErrorPayload } from "./errors.js";
 import type { VtxEventLevel } from "./events.js";
 
 export const VTX_WIRE_VERSION = 2;
+/** 兼容门允许的 wire 版本区间；仅破坏性线缆变更才提升 min/max。 */
+export const VTX_WIRE_MIN_VERSION = VTX_WIRE_VERSION;
+export const VTX_WIRE_MAX_VERSION = VTX_WIRE_VERSION;
+export const VTX_WIRE_VERSION_HEADER = "x-vortex-wire-version";
+
+export interface WireRange {
+  min: number;
+  max: number;
+}
+
+export const VTX_WIRE_RANGE: WireRange = { min: VTX_WIRE_MIN_VERSION, max: VTX_WIRE_MAX_VERSION };
+
+export type WireCompatibility =
+  | "compatible"
+  | "incompatible-below"
+  | "incompatible-above"
+  | "unknown-missing"
+  | "unknown-unreadable";
+
 export type VtxPeerRole = "mcp" | "cli" | "browser-agent";
 
 export interface VtxHello {
@@ -13,6 +32,10 @@ export interface VtxHello {
   label?: string;
   peerVersion?: string;
   extensionVersion?: string;
+  /** browser-agent：扩展 NmHello 报告的 wireVersion；缺失表示旧扩展（unknown）。 */
+  extensionWireVersion?: number;
+  /** browser-agent：连接扩展的 server 进程 wireVersion。 */
+  serverWireVersion?: number;
   buildStamp?: string;
   extDist?: string;
   repoRoot?: string;
@@ -25,6 +48,9 @@ export interface VtxHello {
 export interface VtxWelcome {
   type: "welcome";
   wireVersion: number;
+  /** hub 支持的 wire 版本区间；旧 hub 缺失时客户端回退按 wireVersion 判定。 */
+  minWireVersion?: number;
+  maxWireVersion?: number;
   hubVersion: string;
   sessionId?: string;
   browserId?: string;
@@ -155,6 +181,8 @@ export interface NmHello {
   type: "hello";
   browserId: string;
   extensionVersion: string;
+  /** 扩展构建期 wireVersion；旧扩展缺失，server/hub 按 unknown 处理。 */
+  wireVersion?: number;
   buildStamp?: string;
   label?: string;
 }

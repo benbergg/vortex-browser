@@ -62,6 +62,7 @@ describe("NativeMessagingClient NmHello", () => {
         browserId: "browser-persisted",
         label: "Microsoft Edge",
         extensionVersion: expect.any(String),
+        wireVersion: expect.any(Number),
         buildStamp: expect.any(String),
       }),
     ));

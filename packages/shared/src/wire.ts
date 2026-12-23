@@ -10,6 +10,8 @@ import type {
   VtxResponse,
   VtxWelcome,
   VtxNotice,
+  WireCompatibility,
+  WireRange,
 } from "./protocol.js";
 
 type FrameObject = Record<string, unknown>;
@@ -103,4 +105,62 @@ export function classifyFromAgent(raw: unknown): VtxFrameFromAgent | null {
   if (isHello(o)) return o.role === "browser-agent" ? o : null;
   if (isHeartbeat(o) || isResponse(o) || isEvent(o) || isAgentResult(o)) return o;
   return null;
+}
+
+/**
+ * 判定对端报告的 wireVersion 是否落在本地支持区间内。
+ * 缺失与不可解析分开报告，供调用方保留证据（不静默当作兼容）。
+ */
+export function negotiateWireCompatibility(
+  required: WireRange,
+  reported: unknown,
+): WireCompatibility {
+  if (reported === undefined || reported === null) return "unknown-missing";
+  if (typeof reported !== "number" || !Number.isFinite(reported) || !Number.isInteger(reported) || reported <= 0) {
+    return "unknown-unreadable";
+  }
+  if (reported < required.min) return "incompatible-below";
+  if (reported > required.max) return "incompatible-above";
+  return "compatible";
+}
+
+/**
+ * 客户端按 welcome 校验自身 wireVersion 是否落在 hub 支持区间。
+ * 兼容旧 hub：welcome 缺 min/max 时回退用 wireVersion 当单点区间。
+ */
+export function welcomeWireCompatibility(
+  welcome: { wireVersion?: unknown; minWireVersion?: unknown; maxWireVersion?: unknown },
+  clientVersion: number,
+): { verdict: WireCompatibility; min: number | null; max: number | null } {
+  const hasRange = welcome.minWireVersion !== undefined || welcome.maxWireVersion !== undefined;
+  if (!hasRange) {
+    const hubVersion = typeof welcome.wireVersion === "number" &&
+      Number.isInteger(welcome.wireVersion) && welcome.wireVersion > 0
+      ? welcome.wireVersion
+      : undefined;
+    if (hubVersion === undefined) return { verdict: "unknown-missing", min: null, max: null };
+    return {
+      verdict: negotiateWireCompatibility({ min: hubVersion, max: hubVersion }, clientVersion),
+      min: hubVersion,
+      max: hubVersion,
+    };
+  }
+  if (
+    typeof welcome.minWireVersion !== "number" ||
+    typeof welcome.maxWireVersion !== "number" ||
+    !Number.isInteger(welcome.minWireVersion) ||
+    !Number.isInteger(welcome.maxWireVersion) ||
+    welcome.minWireVersion <= 0 ||
+    welcome.minWireVersion > welcome.maxWireVersion
+  ) {
+    return { verdict: "unknown-unreadable", min: null, max: null };
+  }
+  return {
+    verdict: negotiateWireCompatibility(
+      { min: welcome.minWireVersion, max: welcome.maxWireVersion },
+      clientVersion,
+    ),
+    min: welcome.minWireVersion,
+    max: welcome.maxWireVersion,
+  };
 }
