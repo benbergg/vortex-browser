@@ -28,6 +28,14 @@ describe("event fanout", () => {
     closeHub = undefined;
   });
 
+  it("routes policy-blocked popup notices only to the owning session", async () => {
+    agent.emit({ event: "policy.blocked", data: { sessionId: "session-a", policyId: "p", url: "https://denied.test" }, tabId: 99 });
+    await clientA.waitFor((message): message is { type: "event"; event: string } =>
+      typeof message === "object" && message !== null && (message as { event?: unknown }).event === "policy.blocked");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(clientB.events.some((event) => event.event === "policy.blocked")).toBe(false);
+  });
+
   it("routes owned events only to the owner and marks unowned broadcasts", async () => {
     agent.emit({ event: "owned.event", data: { value: 1 }, tabId: 2 });
     await clientA.waitFor((message): message is { type: "event"; event: string } =>

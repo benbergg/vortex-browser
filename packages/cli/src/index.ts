@@ -23,6 +23,7 @@ import { registerKeyboardCommands } from "./commands/keyboard.js";
 import { registerMouseCommands } from "./commands/mouse.js";
 import { registerFramesCommands } from "./commands/frames.js";
 import { registerRawCommand } from "./commands/raw.js";
+import { registerPolicyCommand } from "./commands/policy.js";
 
 export { resolveSessionName } from "./session.js";
 
@@ -71,6 +72,9 @@ export function createProgram(): Command {
 
   // Register the raw command.
   registerRawCommand(program);
+
+  // Session domain policy commands.
+  registerPolicyCommand(program);
 
   return program;
 }

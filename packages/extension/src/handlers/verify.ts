@@ -10,7 +10,7 @@
 // 3. 入参错误（未知 mode）：throw VtxError → router 捕获后放入 res.error。
 // 4. 四种 mode 均只从 elements 字段中查找，不新建任何 DOM 查询。
 
-import { VerifyActions, ObserveActions, VtxErrorCode, vtxError } from "@vortex-browser/shared";
+import { VerifyActions, ObserveActions, VtxErrorCode, vtxError, type NmRequest } from "@vortex-browser/shared";
 import type { ActionRouter } from "../lib/router.js";
 
 // observe.snapshot 返回的元素结构（最小子集，供 verify 比对用）
@@ -35,6 +35,8 @@ interface ObserveResult {
 async function fetchElements(
   router: ActionRouter,
   args: Record<string, unknown>,
+  tabId?: number,
+  request?: NmRequest,
 ): Promise<AxElement[]> {
   const snapArgs: Record<string, unknown> = {
     filter: "all",
@@ -47,6 +49,10 @@ async function fetchElements(
     tool: ObserveActions.SNAPSHOT,
     args: snapArgs,
     requestId: "verify-internal",
+    tabId,
+    sessionId: request?.sessionId,
+    policyId: request?.policyId,
+    strictTab: request?.strictTab,
   });
 
   if (resp.error) {
@@ -103,7 +109,7 @@ function findElementByIndex(
 }
 
 export function registerVerifyHandlers(router: ActionRouter): void {
-  router.register(VerifyActions.ASSERT, async (args) => {
+  router.register(VerifyActions.ASSERT, async (args, tabId, request) => {
     const mode = args.mode as string | undefined;
     // target 作用域：MCP server 已将 @ref 翻译成 index，handler 按 index 收窄断言。
     // index 仅对 value/text mode 生效（visible/list 语义上无收窄需求）。
@@ -113,7 +119,7 @@ export function registerVerifyHandlers(router: ActionRouter): void {
     if (mode === "visible") {
       const role = args.role as string | undefined;
       const name = args.name as string | undefined;
-      const elements = await fetchElements(router, args);
+      const elements = await fetchElements(router, args, tabId, request);
       const el = findElement(elements, role, name);
 
       if (!el) {
@@ -138,7 +144,7 @@ export function registerVerifyHandlers(router: ActionRouter): void {
       const role = args.role as string | undefined;
       const name = args.name as string | undefined;
       const expected = args.value as string | undefined;
-      const elements = await fetchElements(router, args);
+      const elements = await fetchElements(router, args, tabId, request);
 
       // target 作用域：若传了 index，按 index 精确定位，不按 role+name 扫全局
       const el =
@@ -176,7 +182,7 @@ export function registerVerifyHandlers(router: ActionRouter): void {
           actual: null,
         };
       }
-      const elements = await fetchElements(router, args);
+      const elements = await fetchElements(router, args, tabId, request);
 
       if (targetIndex !== undefined) {
         // target 作用域：只在指定元素 name 中搜索
@@ -208,7 +214,7 @@ export function registerVerifyHandlers(router: ActionRouter): void {
     // ── list mode：断言一组 items 都存在（name 子串匹配，role 可选）────────
     if (mode === "list") {
       const items = (args.items as Array<{ role?: string; name: string }> | undefined) ?? [];
-      const elements = await fetchElements(router, args);
+      const elements = await fetchElements(router, args, tabId, request);
       const missing: string[] = [];
       for (const item of items) {
         const el = findElement(elements, item.role, item.name);

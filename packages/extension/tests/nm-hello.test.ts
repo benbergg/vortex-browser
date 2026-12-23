@@ -63,6 +63,7 @@ describe("NativeMessagingClient NmHello", () => {
         label: "Microsoft Edge",
         extensionVersion: expect.any(String),
         wireVersion: expect.any(Number),
+        capabilities: expect.arrayContaining(["domain-policy"]),
         buildStamp: expect.any(String),
       }),
     ));

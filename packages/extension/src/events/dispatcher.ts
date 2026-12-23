@@ -59,6 +59,10 @@ export class EventDispatcher {
     };
 
     if (level === "urgent") {
+      if (type === VtxEventType.USER_CLOSED_TAB && opts.tabId !== undefined) {
+        this.noticeBuffer = this.noticeBuffer.filter((pending) =>
+          pending.type !== VtxEventType.USER_OPENED_TAB || pending.tabId !== opts.tabId);
+      }
       this.sendEntry(entry);
       return;
     }

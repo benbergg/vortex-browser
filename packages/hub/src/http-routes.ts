@@ -78,6 +78,11 @@ export function createHttpRoutes(options: HubRouteOptions): Router {
           serverWireVersion: browser.serverWireVersion ?? null,
           extensionWireVersion: browser.extensionWireVersion ?? null,
           wireCompatible: browser.wireCompatible !== false,
+          policySync: {
+            revision: browser.policySyncRevision ?? 0,
+            ackRevision: browser.policyAckRevision ?? 0,
+            error: browser.policySyncError ?? null,
+          },
           buildStamp: browser.buildStamp ?? null,
           extDist: browser.extDist ?? null,
           sessions: [...browser.sessions].sort(),
@@ -92,6 +97,7 @@ export function createHttpRoutes(options: HubRouteOptions): Router {
           label: session.label,
           browserId: session.browserId,
           currentTabId: session.currentTabId,
+          policyId: session.policyId,
         }))
       : [];
     res.json({

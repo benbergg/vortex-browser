@@ -57,9 +57,9 @@ describe("VtxError", () => {
 });
 
 describe("VtxErrorCode enum", () => {
-  // 50 = 49 + WIRE_VERSION_INCOMPATIBLE（阶段 1 wire 兼容门）。
-  it("includes all 50 error codes (24 base + 2 组件 + 10 L2 + 9 L3 + 2 L4 + 1 act-verify + 1 debug-read + 1 wire)", () => {
-    expect(Object.keys(VtxErrorCode)).toHaveLength(50);
+  // 52 = 49 + WIRE_VERSION_INCOMPATIBLE（阶段 1 wire 兼容门）+ 2 域名策略。
+  it("includes all 52 error codes (24 base + 2 组件 + 10 L2 + 9 L3 + 2 L4 + 1 act-verify + 1 debug-read + 1 wire + 2 domain-policy)", () => {
+    expect(Object.keys(VtxErrorCode)).toHaveLength(52);
   });
 
   it("each constant equals its own string value (self-describing)", () => {

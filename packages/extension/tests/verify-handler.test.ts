@@ -3,7 +3,7 @@
 // 测试通过在同一 router 上注册一个 stub observe.snapshot（返回合成 AX elements），
 // 再注册真 verify handler，验证四 mode 命中/未命中 + 失败 diff。
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import type { NmRequest } from "@vortex-browser/shared";
 import { ObserveActions } from "@vortex-browser/shared";
 import { ActionRouter } from "../src/lib/router.js";
@@ -33,6 +33,20 @@ function stubObserve(router: ActionRouter, elements: AxEl[]): void {
     meta: { returnedCount: elements.length },
   }));
 }
+
+describe("verify policy context", () => {
+  it("passes the verified tab and policy identity to its internal observation", async () => {
+    const guard = vi.fn(async () => {});
+    const observed = vi.fn(async () => ({ elements: [] }));
+    const router = new ActionRouter({ policyGuard: guard });
+    router.register(ObserveActions.SNAPSHOT, observed);
+    registerVerifyHandlers(router);
+    await router.dispatch({ type: "tool_request", tool: "verify.assert", requestId: "verify",
+      tabId: 7, sessionId: "s", policyId: "p", args: { mode: "visible" } });
+    expect(observed).toHaveBeenCalledWith(expect.anything(), 7, expect.objectContaining({ sessionId: "s", policyId: "p" }));
+    expect(guard).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("verify.assert — visible mode", () => {
   let router: ActionRouter;

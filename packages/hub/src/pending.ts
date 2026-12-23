@@ -13,6 +13,7 @@ export interface HubPending {
   retryCount?: number;
   deadline?: number;
   tabIdBackfilledByHub: boolean;
+  finishActivationTransfer?: (restore: boolean) => void;
   fail(error: VtxErrorPayload): void;
 }
 
@@ -85,6 +86,14 @@ export class PendingTable {
 
   countBySession(sessionId: string): number {
     return this.bySession.get(sessionId)?.size ?? 0;
+  }
+
+  hasPendingForTab(browserId: string, sessionId: string, tabId: number): boolean {
+    return [...this.byId.values()].some((entry) => {
+      const target = entry.request.action === "tab.activate" && typeof entry.request.params?.tabId === "number"
+        ? entry.request.params.tabId : entry.request.tabId;
+      return entry.browserId === browserId && entry.sessionId === sessionId && target === tabId;
+    });
   }
 
   get indexSizes(): { byId: number; bySession: number; byBrowser: number } {

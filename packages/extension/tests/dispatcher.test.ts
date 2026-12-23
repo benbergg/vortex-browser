@@ -18,6 +18,15 @@ describe("EventDispatcher 三级节流（F10）", () => {
     vi.useRealTimers();
   });
 
+  it("does not send a buffered tab-open event after that tab closes", () => {
+    const { nm, send } = makeNm();
+    const d = new EventDispatcher(nm);
+    d.emit("user.opened_tab", { openerTabId: 1 }, { tabId: 2 });
+    d.emit("user.closed_tab", {}, { tabId: 2 });
+    vi.advanceTimersByTime(200);
+    expect(send.mock.calls.map(([event]) => event.event)).toEqual(["user.closed_tab"]);
+  });
+
   describe("urgent 事件", () => {
     it("立即 send，零延迟", () => {
       const { nm, send } = makeNm();

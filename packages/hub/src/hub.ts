@@ -2,6 +2,7 @@
  * Author: qingwa
  * Description: Composes the hub HTTP server, WebSocket transport, registries, and router.
  */
+import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import express from "express";
 import {
@@ -29,6 +30,8 @@ export interface HubOptions {
   virtualSessionRequestTimeoutMs?: number;
   onWarn?: (message: string, details: object) => void;
   hubVersion?: string;
+  /** 诊断/测试可固定；缺省随机，扩展据此识别 hub 重启。 */
+  hubEpoch?: string;
   shutdownTimeoutMs?: number;
   onShutdownComplete?: () => void;
 }
@@ -58,6 +61,7 @@ export interface VirtualSessionOptions {
 export async function createHub(options: HubOptions = {}): Promise<HubHandle> {
   const now = options.now ?? (() => Date.now());
   const hubVersion = options.hubVersion ?? "1.0.0";
+  const hubEpoch = options.hubEpoch ?? randomUUID();
   const shutdownTimeoutMs = Math.max(0, options.shutdownTimeoutMs ?? 5_000);
   const sessions = new SessionRegistry();
   const browsers = new BrowserRegistry();
@@ -68,6 +72,7 @@ export async function createHub(options: HubOptions = {}): Promise<HubHandle> {
     browsers,
     now,
     requestTimeoutMs: options.requestTimeoutMs,
+    hubEpoch,
     onWarn: options.onWarn,
     sendToSession: (sessionId, frame) => {
       const session = sessions.get(sessionId);

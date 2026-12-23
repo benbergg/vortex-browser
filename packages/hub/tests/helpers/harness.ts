@@ -3,13 +3,15 @@
  * Description: Real WebSocket harness for hub runtime tests.
  */
 import WebSocket from "ws";
-import type {
-  VtxEvent,
-  VtxHello,
-  VtxNotice,
-  VtxRequest,
-  VtxResponse,
-  VtxWelcome,
+import {
+  VtxErrorCode,
+  type VtxEvent,
+  type VtxErrorPayload,
+  type VtxHello,
+  type VtxNotice,
+  type VtxRequest,
+  type VtxResponse,
+  type VtxWelcome,
 } from "@vortex-browser/shared";
 import { createHub, type HubHandle, type HubOptions } from "../../src/hub.js";
 
@@ -72,7 +74,9 @@ export async function connectFakeAgent(
     browserId: string;
     tabs?: RawTab[];
     handle?: (req: VtxRequest) => VtxResponse | Promise<VtxResponse>;
-    hello?: Partial<Pick<VtxHello, "label" | "peerVersion" | "extensionVersion" | "serverWireVersion" | "extensionWireVersion" | "buildStamp" | "extDist" | "repoRoot">>;
+    autoPolicyAck?: boolean;
+    policyAckError?: (frame: Record<string, unknown>) => VtxErrorPayload | undefined;
+    hello?: Partial<Pick<VtxHello, "label" | "peerVersion" | "extensionVersion" | "serverWireVersion" | "extensionWireVersion" | "buildStamp" | "extDist" | "repoRoot" | "capabilities">>;
   },
 ): Promise<FakeAgent> {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
@@ -94,6 +98,16 @@ export async function connectFakeAgent(
       waiters.splice(waiters.indexOf(waiter), 1);
       waiter.resolve(message);
     }
+    if (message.type === "policy-sync" && opts.autoPolicyAck !== false) {
+      const error = opts.policyAckError?.(message);
+      ws.send(JSON.stringify({
+        type: "policy-ack",
+        epoch: message.epoch,
+        revision: message.revision,
+        ...(error ? { error } : {}),
+      }));
+      return;
+    }
     if (message.type !== "request") return;
     const request = message as unknown as VtxRequest;
     void respondToRequest(ws, request, tabs, opts.handle);
@@ -106,6 +120,7 @@ export async function connectFakeAgent(
     browserId: opts.browserId,
     serverWireVersion: 2,
     extensionWireVersion: 2,
+    capabilities: ["domain-policy"],
     ...opts.hello,
   });
 
@@ -145,8 +160,23 @@ async function respondToRequest(
   ws.send(JSON.stringify({ ...response, type: "response", id: request.id, action: request.action }));
 }
 
-function defaultResponse(request: VtxRequest, tabs: RawTab[]): VtxResponse {
+export function defaultResponse(request: VtxRequest, tabs: RawTab[]): VtxResponse {
   if (request.action === "tab.list") return { action: request.action, id: request.id, result: tabs.slice() };
+  if (request.action === "tab.getInfo") {
+    const tabId = Number(request.params?.tabId ?? request.tabId);
+    const tab = tabs.find((item) => item.id === tabId);
+    if (!tab) {
+      return {
+        action: request.action,
+        id: request.id,
+        error: {
+          code: VtxErrorCode.TAB_NOT_FOUND,
+          message: `No tab with id ${tabId}`,
+        },
+      };
+    }
+    return { action: request.action, id: request.id, result: { ...tab } };
+  }
   if (request.action === "tab.create") {
     const id = Math.max(0, ...tabs.map((tab) => tab.id)) + 1;
     const tab = { id, url: "about:blank", title: "New tab", active: true };

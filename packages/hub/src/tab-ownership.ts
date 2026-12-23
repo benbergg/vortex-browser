@@ -45,6 +45,7 @@ export async function ensureCurrentTab(
   call: BrowserCall,
   shouldRetryClaim: ClaimRetryPolicy = () => false,
   isCurrentBrowser: () => boolean = () => true,
+  isTabAllowed: (tab: { id?: number; url?: string }) => boolean = () => true,
 ): Promise<number> {
   if (hasOwnedCurrentTab(session, browser)) {
     return session.currentTabId!;
@@ -76,7 +77,8 @@ export async function ensureCurrentTab(
       });
     }
     const tabs = tabRecords(listResponse.result);
-    const usable = tabs.filter((tab) => tab.id !== undefined && !isInternalUrl(tab.url));
+    const usable = tabs.filter((tab) =>
+      tab.id !== undefined && !isInternalUrl(tab.url) && isTabAllowed(tab));
     const lastFocusedActive = usable.find((tab) =>
       tab.active && tab.lastFocused && browser.tabOwner.get(tab.id!) === undefined,
     );
@@ -136,15 +138,20 @@ export async function prepareRequestWithState(
   call: BrowserCall,
   shouldRetryClaim: ClaimRetryPolicy = () => false,
   isCurrentBrowser: () => boolean = () => true,
+  isTabAllowed: (tab: { id?: number; url?: string }) => boolean = () => true,
 ): Promise<PreparedRequest> {
   if (request.tabId != null) {
     return { request, needsTabResolution: false, tabIdBackfilledByHub: false };
+  }
+  if ((request.action === "tab.activate" || request.action === "tab.close" || request.action === "tab.getInfo") &&
+      typeof request.params?.tabId === "number") {
+    return { request: { ...request, tabId: request.params.tabId }, needsTabResolution: false, tabIdBackfilledByHub: false };
   }
   if (GLOBAL_ACTIONS.has(request.action)) {
     return { request, needsTabResolution: false, tabIdBackfilledByHub: false };
   }
   const needsTabResolution = !hasOwnedCurrentTab(session, browser);
-  const tabId = await ensureCurrentTab(session, browser, call, shouldRetryClaim, isCurrentBrowser);
+  const tabId = await ensureCurrentTab(session, browser, call, shouldRetryClaim, isCurrentBrowser, isTabAllowed);
   return {
     request: { ...request, tabId, tabIdBackfilled: true },
     needsTabResolution,

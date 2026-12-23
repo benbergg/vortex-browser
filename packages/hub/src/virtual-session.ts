@@ -40,6 +40,8 @@ export function getOrCreateVirtualSession(
     claiming: null,
     browserPref: null,
     strictTab: process.env.VORTEX_STRICT_TAB === "1",
+    domainPolicy: null,
+    policyId: null,
   };
   deps.sessions.set(session);
   return session;

@@ -73,6 +73,13 @@ describe("classifyFromAgent", () => {
     expect(classifyFromAgent(frame)).toBe(frame);
   });
 
+  it("classifies a policy-ack and rejects malformed policy frames", () => {
+    const ack = { type: "policy-ack", epoch: "e1", revision: 2 };
+    expect(classifyFromAgent(ack)).toBe(ack);
+    expect(classifyFromAgent({ type: "policy-ack", epoch: "e1" })).toBeNull();
+    expect(classifyFromAgent({ type: "policy-sync", epoch: "e1", revision: 1, policies: [] })).toBeNull();
+  });
+
   it("rejects an MCP hello from the agent direction", () => {
     expect(classifyFromAgent({ type: "hello", wireVersion: 2, role: "mcp" })).toBeNull();
   });

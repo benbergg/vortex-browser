@@ -6,14 +6,19 @@ import {
   clampHubTimeout,
   hubDeadlineFor,
   negotiateWireCompatibility,
+  normalizeDomainPolicy,
   VtxErrorCode,
   VtxEventType,
+  TABLESS_ACTIONS,
   vtxError,
+  type DomainPolicyInput,
+  type NormalizedDomainPolicy,
   type VtxAgentCommand,
   type VtxAgentResult,
   type VtxErrorPayload,
   type VtxEvent,
   type VtxFrameFromAgent,
+  type VtxPolicyAck,
   type VtxRequest,
   type VtxResponse,
 } from "@vortex-browser/shared";
@@ -30,6 +35,23 @@ import { BROWSER_CONTROL_ACTIONS, listBrowsers } from "./browser-control.js";
 import { PendingTable, type HubPending } from "./pending.js";
 import { prepareRequestWithState, shouldBecomeCurrentAfterCreate } from "./tab-ownership.js";
 import {
+  DOMAIN_POLICY_ACTIONS,
+  DOMAIN_POLICY_EXEMPT_ACTIONS,
+  domainPolicyBlockedPayload,
+  domainPolicyUnavailablePayload,
+  domainPolicySyncFailedPayload,
+  evaluateCurrentTabUrl,
+  evaluateDestinationUrl,
+  hostnameOf,
+  isTabAllowedForPolicy,
+} from "./domain-policy-gate.js";
+import {
+  buildPolicySync,
+  hasPolicyCapability,
+  normalizedPolicyDisplay,
+  policySyncFingerprint,
+} from "./domain-policy-sync.js";
+import {
   browserWireIncompatible,
   clientWireIncompatible,
   HUB_WIRE_RANGE,
@@ -42,6 +64,7 @@ export const REBIND_GRACE_MS = 15_000;
 interface InternalPending {
   browserId: string;
   sessionId: string;
+  tabId?: number;
   resolve: (response: VtxResponse) => void;
   reject: (error: Error) => void;
   timeout: ReturnType<typeof setTimeout>;
@@ -67,9 +90,16 @@ export interface RouterOptions {
   pending?: PendingTable;
   now?: () => number;
   requestTimeoutMs?: number;
+  hubEpoch?: string;
   onWarn?: (message: string, details: object) => void;
   sendToSession: (sessionId: string, frame: object) => void;
   sendToBrowser: (browserId: string, frame: object) => boolean;
+}
+
+interface PolicyWaiter {
+  resolve: () => void;
+  reject: (error: VtxErrorPayload) => void;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 interface LostBrowser {
@@ -84,6 +114,12 @@ export class HubRouter {
   private readonly now: () => number;
   private readonly requestTimeoutMs: number;
   private readonly requestTimeoutExplicit: boolean;
+  private readonly hubEpoch: string;
+  private domainPolicyCounter = 0;
+  private readonly policyWaiters = new Map<string, Set<PolicyWaiter>>();
+  private readonly activationTransfers = new Set<string>();
+  // Browser agents can reconnect without restarting the extension or its DNR state.
+  private readonly policyRevisions = new Map<string, number>();
   private readonly onWarn: NonNullable<RouterOptions["onWarn"]>;
   private readonly sendToSession: RouterOptions["sendToSession"];
   private readonly sendToBrowser: RouterOptions["sendToBrowser"];
@@ -105,6 +141,7 @@ export class HubRouter {
     // 与"回落到常量"分开记,否则 0 这个 kill switch 无法与缺省值区分
     this.requestTimeoutExplicit = options.requestTimeoutMs != null;
     this.requestTimeoutMs = options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
+    this.hubEpoch = options.hubEpoch ?? "hub-epoch-0";
     this.onWarn = options.onWarn ?? ((message, details) => {
       console.warn(`[hub] ${message}`, details);
     });
@@ -132,11 +169,91 @@ export class HubRouter {
         return;
       }
     }
+    if (DOMAIN_POLICY_ACTIONS.has(request.action)) {
+      this.handleDomainPolicyControl(sessionId, request);
+      return;
+    }
     if (BROWSER_CONTROL_ACTIONS.has(request.action)) {
       this.handleBrowserControl(sessionId, request);
       return;
     }
     void this.track(this.forwardRequest(sessionId, request));
+  }
+
+  private handleDomainPolicyControl(sessionId: string, request: VtxRequest): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    if (request.action === "domainPolicy.get") {
+      const browser = session.browserId ? this.browsers.get(session.browserId) : undefined;
+      this.sendResponse(sessionId, request, session.browserId ?? "", {
+        result: {
+          ...this.policyResult(session),
+          policySync: browser ? {
+            revision: browser.policySyncRevision ?? 0,
+            ackRevision: browser.policyAckRevision ?? 0,
+            error: browser.policySyncError ?? null,
+          } : null,
+        },
+      });
+      return;
+    }
+    const params = request.params;
+    if (!params || !Object.prototype.hasOwnProperty.call(params, "policy") || params.policy === undefined) {
+      this.sendResponse(sessionId, request, session.browserId ?? "", {
+        error: this.error(
+          VtxErrorCode.INVALID_PARAMS,
+          "domainPolicy.set requires a policy argument (pass null to clear, or {allowedDomains, blockedDomains})",
+        ),
+      });
+      return;
+    }
+    let normalized: NormalizedDomainPolicy | null;
+    try {
+      normalized = normalizeDomainPolicy(params.policy as DomainPolicyInput | null);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.sendResponse(sessionId, request, session.browserId ?? "", {
+        error: this.error(VtxErrorCode.INVALID_PARAMS, `Invalid domain policy: ${message}`),
+      });
+      return;
+    }
+    if (normalized !== null) {
+      const boundBrowser = session.browserId ? this.browsers.get(session.browserId) : undefined;
+      if (boundBrowser && !hasPolicyCapability(boundBrowser)) {
+        this.sendResponse(sessionId, request, boundBrowser.browserId, {
+          error: domainPolicyUnavailablePayload({
+            action: request.action,
+            reason: "missing-capability",
+            message: "Bound browser does not advertise the domain-policy capability; update and reload the extension before enabling a policy",
+          }),
+        });
+        return;
+      }
+    }
+    if (normalized === null) {
+      session.domainPolicy = null;
+      session.policyId = null;
+    } else {
+      session.domainPolicy = normalized;
+      session.policyId = `pol-${++this.domainPolicyCounter}-${Math.random().toString(36).slice(2, 8)}`;
+    }
+    this.syncPoliciesForSession(sessionId);
+    this.sendResponse(sessionId, request, session.browserId ?? "", {
+      result: this.policyResult(session),
+    });
+  }
+
+  private policyResult(session: SessionEntry): {
+    policyId: string | null;
+    allowedDomains: string[];
+    blockedDomains: string[];
+  } {
+    const display = normalizedPolicyDisplay(session.domainPolicy);
+    return {
+      policyId: session.policyId,
+      allowedDomains: display.allowedDomains,
+      blockedDomains: display.blockedDomains,
+    };
   }
 
   private handleBrowserControl(sessionId: string, request: VtxRequest): void {
@@ -252,6 +369,18 @@ export class HubRouter {
   ): Promise<void> {
     const session = this.sessions.get(sessionId);
     if (!session) return;
+    const initialPolicyId = session.policyId;
+    // Extension handlers may use args.tabId before the transport tabId. Under a
+    // policy resolve that same target before tab lookup and prohibit conflicts.
+    if (session.domainPolicy && !TABLESS_ACTIONS.has(request.action) && typeof request.params?.tabId === "number") {
+      if (request.tabId !== undefined && request.tabId !== request.params.tabId) {
+        this.sendResponse(sessionId, request, session.browserId ?? "", {
+          error: this.error(VtxErrorCode.INVALID_PARAMS, "Conflicting tabId values in request and parameters"),
+        });
+        return;
+      }
+      request = { ...request, tabId: request.params.tabId };
+    }
     if (!this.acceptingRequests) {
       this.sendResponse(sessionId, request, session.browserId ?? "", {
         error: this.error(VtxErrorCode.TIMEOUT, "Hub is shutting down"),
@@ -267,6 +396,78 @@ export class HubRouter {
     }
     if (!browser?.ws) {
       this.bufferOrFail(session, request);
+      return;
+    }
+    if (!TABLESS_ACTIONS.has(request.action) && typeof request.params?.tabId === "number") {
+      const parameterTabId = request.params.tabId;
+      const ownerId = browser.tabOwner.get(parameterTabId);
+      const guarded = (ownerId && this.sessions.get(ownerId)?.domainPolicy != null) ||
+        browser.policyCleanupTabs?.has(parameterTabId);
+      if (guarded) {
+        if (request.tabId !== undefined && request.tabId !== parameterTabId) {
+          this.sendResponse(sessionId, request, browserId, {
+            error: this.error(VtxErrorCode.INVALID_PARAMS, "Conflicting tabId values in request and parameters"),
+          });
+          return;
+        }
+        request = { ...request, tabId: parameterTabId };
+      }
+    }
+    if (session.domainPolicy && (request.action === "page.navigate" || request.action === "tab.create") &&
+        typeof request.params?.url === "string") {
+      const reason = evaluateDestinationUrl(request.params.url, session.domainPolicy);
+      if (reason) {
+        this.sendResponse(sessionId, request, browserId, {
+          error: domainPolicyBlockedPayload({ policyId: session.policyId, action: request.action, url: request.params.url, reason }),
+        });
+        return;
+      }
+    }
+    const requestedTabId = TABLESS_ACTIONS.has(request.action) ? undefined
+      : request.action === "tab.activate" && typeof request.params?.tabId === "number"
+        ? request.params.tabId : this.requestTabId(request);
+    if (requestedTabId !== undefined && this.activationTransfers.has(`${browserId}:${requestedTabId}`)) {
+      this.sendResponse(sessionId, request, browserId, {
+        error: domainPolicyUnavailablePayload({ action: request.action, reason: "sync-failed", message: "Tab policy ownership transfer is in progress" }),
+      });
+      return;
+    }
+    if (requestedTabId !== undefined && browser.policyCleanupTabs?.has(requestedTabId)) {
+      const cleanupRevision = browser.policyCleanupTabs.get(requestedTabId)!;
+      const cleanupError = browser.policySyncError
+        ? domainPolicySyncFailedPayload(request.action, browser.policySyncError)
+        : !Number.isFinite(cleanupRevision)
+          ? domainPolicyUnavailablePayload({ action: request.action, reason: "sync-timeout" })
+          : await this.waitForPolicyAck(browser, request.action, deadline);
+      if (cleanupError) {
+        this.sendResponse(sessionId, request, browserId, { error: cleanupError });
+        return;
+      }
+    }
+    const policyReadyError = session.domainPolicy && session.policyId
+      ? await this.ensurePolicyReadyForRequest(session, browser, request.action, deadline)
+      : null;
+    if (policyReadyError) {
+      if (!this.acceptingRequests) {
+        if (this.sessions.has(sessionId)) {
+          this.sendResponse(sessionId, request, browserId, {
+            error: this.error(VtxErrorCode.TIMEOUT, "Hub is shutting down"),
+          });
+        }
+        return;
+      }
+      if (!this.sessions.has(sessionId)) return;
+      if (!this.isBoundToBrowser(session, browserId, browser)) {
+        this.failBindingMismatch(sessionId, browserId, request);
+        return;
+      }
+      this.sendResponse(sessionId, request, browserId, { error: policyReadyError });
+      return;
+    }
+
+    if (session.domainPolicy && request.action === "tab.create" &&
+        typeof request.params?.url === "string" && request.params.url !== "about:blank") {
+      await this.createPolicyTab(session, browser, request, initialPolicyId, deadline);
       return;
     }
 
@@ -286,6 +487,7 @@ export class HubRouter {
         ),
         (error) => error instanceof InternalRequestTimeoutError && deadline > this.now(),
         () => this.browsers.get(browserId) === browser,
+        (tab) => isTabAllowedForPolicy(tab.url, session.domainPolicy),
       );
       prepared = preparation.request;
       needsTabResolution = preparation.needsTabResolution;
@@ -344,11 +546,177 @@ export class HubRouter {
       });
       return;
     }
+    const resolvedTabId = TABLESS_ACTIONS.has(prepared.action) ? undefined : this.requestTabId(prepared);
+    if (resolvedTabId !== undefined && browser.policyCleanupTabs?.has(resolvedTabId)) {
+      const revision = browser.policyCleanupTabs.get(resolvedTabId)!;
+      const error = browser.policySyncError
+        ? domainPolicySyncFailedPayload(request.action, browser.policySyncError)
+        : !Number.isFinite(revision)
+          ? domainPolicyUnavailablePayload({ action: request.action, reason: "sync-timeout" })
+          : await this.waitForPolicyAck(browser, request.action, deadline);
+      if (error) {
+        this.sendResponse(sessionId, request, browserId, { error });
+        return;
+      }
+    }
+    const policyGateError = session.domainPolicy && session.policyId
+      ? await this.enforceTabPolicy(session, browser, prepared, deadline)
+      : null;
+    if (session.policyId !== initialPolicyId) {
+      this.sendResponse(sessionId, request, browserId, {
+        error: this.error(VtxErrorCode.DOMAIN_POLICY_BLOCKED, "Session domain policy changed while preparing the action; retry with the current policy"),
+      });
+      return;
+    }
+    if (policyGateError) {
+      if (!this.acceptingRequests) {
+        if (this.sessions.has(sessionId)) {
+          this.sendResponse(sessionId, request, browserId, {
+            error: this.error(VtxErrorCode.TIMEOUT, "Hub is shutting down"),
+          });
+        }
+        return;
+      }
+      if (!this.sessions.has(sessionId)) return;
+      if (!this.isBoundToBrowser(session, browserId, browser)) {
+        this.failBindingMismatch(sessionId, browserId, request);
+        return;
+      }
+      if (deadline <= this.now()) {
+        this.sendResponse(sessionId, request, browserId, {
+          error: this.error(VtxErrorCode.TIMEOUT, `Request ${request.action} timed out`, RPC_TIMEOUT_HINT),
+        });
+        return;
+      }
+      this.sendResponse(sessionId, request, browserId, { error: policyGateError });
+      return;
+    }
     if (prepared.strictTab === undefined && session.strictTab) {
       prepared = { ...prepared, strictTab: true };
     }
-    if (request.tabId != null) this.adoptExplicitTab(session, browser, request.tabId);
+    const activationTabId = request.action === "tab.activate" ? this.requestTabId(request) : undefined;
+    const transferTabId = TABLESS_ACTIONS.has(request.action) ? undefined : activationTabId ?? request.tabId;
+    const actualTabId = TABLESS_ACTIONS.has(request.action) ? undefined : activationTabId ?? prepared.tabId;
+    if (actualTabId !== undefined && this.activationTransfers.has(`${browserId}:${actualTabId}`)) {
+      this.sendResponse(sessionId, request, browserId, {
+        error: domainPolicyUnavailablePayload({ action: request.action, reason: "sync-failed", message: "Tab policy ownership transfer is in progress" }),
+      });
+      return;
+    }
+    const previousOwnerId = transferTabId != null ? browser.tabOwner.get(transferTabId) : undefined;
+    const previousOwner = previousOwnerId ? this.sessions.get(previousOwnerId) : undefined;
+    const removesPreviousPolicy = previousOwnerId !== undefined && previousOwnerId !== sessionId &&
+      previousOwner?.domainPolicy != null;
+    if (removesPreviousPolicy && transferTabId !== undefined && previousOwnerId &&
+        (this.pending.hasPendingForTab(browserId, previousOwnerId, transferTabId) ||
+          [...this.internalPending.values()].some((item) =>
+            item.browserId === browserId && item.sessionId === previousOwnerId && item.tabId === transferTabId))) {
+      this.sendResponse(sessionId, request, browserId, {
+        error: domainPolicyUnavailablePayload({ action: request.action, reason: "sync-failed", message: "Cannot transfer a protected tab while its owner's action is in flight" }),
+      });
+      return;
+    }
+    let finishActivationTransfer: ((restore: boolean) => void) | undefined;
+    if (activationTabId !== undefined && removesPreviousPolicy && previousOwner) {
+      const key = `${browserId}:${activationTabId}`;
+      if (this.activationTransfers.has(key)) {
+        this.sendResponse(sessionId, request, browserId, {
+          error: domainPolicyUnavailablePayload({ action: request.action, reason: "sync-failed", message: "Tab policy ownership transfer is in progress" }),
+        });
+        return;
+      }
+      this.activationTransfers.add(key);
+      const oldCurrent = previousOwner.currentTabId;
+      this.claimTab(session, browser, activationTabId, false);
+      finishActivationTransfer = (restore) => {
+        this.activationTransfers.delete(key);
+        if (restore && browser.tabOwner.get(activationTabId) === sessionId &&
+            this.sessions.get(previousOwner.sessionId) === previousOwner &&
+            this.browsers.get(browserId) === browser) {
+          session.ownedTabs.delete(activationTabId);
+          browser.tabOwner.set(activationTabId, previousOwner.sessionId);
+          previousOwner.ownedTabs.add(activationTabId);
+          if (oldCurrent === activationTabId && previousOwner.currentTabId === null) {
+            previousOwner.currentTabId = activationTabId;
+          }
+          this.syncPoliciesForBrowser(browserId);
+        }
+      };
+    } else if (!TABLESS_ACTIONS.has(request.action) && request.tabId != null) {
+      this.adoptExplicitTab(session, browser, request.tabId);
+    }
+    if (removesPreviousPolicy && transferTabId != null) {
+      (browser.policyCleanupTabs ??= new Map()).set(transferTabId, Number.POSITIVE_INFINITY);
+    }
+    // A tab transferred from a protected session must lose its old DNR rules before
+    // an unprotected session can use it too.
+    let syncedError: VtxErrorPayload | null = null;
+    if (session.domainPolicy && session.policyId) {
+      const sent = this.syncPoliciesForBrowser(browserId);
+      if (sent && removesPreviousPolicy && transferTabId != null) {
+        browser.policyCleanupTabs?.set(transferTabId, browser.policySyncRevision ?? 0);
+      }
+      syncedError = await this.ensurePolicyReadyForRequest(session, browser, prepared.action, deadline);
+    } else if (removesPreviousPolicy) {
+      if (!this.syncPoliciesForBrowser(browserId)) {
+        syncedError = domainPolicyUnavailablePayload({ action: prepared.action, reason: "sync-timeout" });
+      } else {
+        if (transferTabId != null) browser.policyCleanupTabs?.set(transferTabId, browser.policySyncRevision ?? 0);
+        syncedError = await this.waitForPolicyAck(browser, prepared.action, deadline);
+      }
+    }
+    if (syncedError) {
+      finishActivationTransfer?.(true);
+      if (!this.acceptingRequests) {
+        if (this.sessions.has(sessionId)) {
+          this.sendResponse(sessionId, request, browserId, {
+            error: this.error(VtxErrorCode.TIMEOUT, "Hub is shutting down"),
+          });
+        }
+        return;
+      }
+      if (!this.sessions.has(sessionId)) return;
+      if (!this.isBoundToBrowser(session, browserId, browser)) {
+        this.failBindingMismatch(sessionId, browserId, request);
+        return;
+      }
+      if (deadline <= this.now()) {
+        this.sendResponse(sessionId, request, browserId, {
+          error: this.error(VtxErrorCode.TIMEOUT, `Request ${prepared.action} timed out`, RPC_TIMEOUT_HINT),
+        });
+        return;
+      }
+      this.sendResponse(sessionId, request, browserId, { error: syncedError });
+      return;
+    }
 
+    if (!this.sessions.has(sessionId) || !this.isBoundToBrowser(session, browserId, browser)) {
+      finishActivationTransfer?.(true);
+      if (this.sessions.has(sessionId)) this.failBindingMismatch(sessionId, browserId, request);
+      return;
+    }
+    if (!finishActivationTransfer && actualTabId !== undefined && this.activationTransfers.has(`${browserId}:${actualTabId}`)) {
+      this.sendResponse(sessionId, request, browserId, {
+        error: domainPolicyUnavailablePayload({ action: request.action, reason: "sync-failed", message: "Tab policy ownership transfer is in progress" }),
+      });
+      return;
+    }
+    if (session.domainPolicy && actualTabId !== undefined &&
+        !DOMAIN_POLICY_EXEMPT_ACTIONS.has(prepared.action) &&
+        browser.tabOwner.get(actualTabId) !== sessionId) {
+      finishActivationTransfer?.(true);
+      this.sendResponse(sessionId, request, browserId, {
+        error: this.error(VtxErrorCode.DOMAIN_POLICY_BLOCKED, "Target tab ownership changed while preparing the action"),
+      });
+      return;
+    }
+    if (session.policyId !== initialPolicyId) {
+      finishActivationTransfer?.(true);
+      this.sendResponse(sessionId, request, browserId, {
+        error: this.error(VtxErrorCode.DOMAIN_POLICY_BLOCKED, "Session domain policy changed while preparing the action; retry with the current policy"),
+      });
+      return;
+    }
     const hubRequestId = `${session.sessionId}#${++this.requestCounter}`;
     const timeout = setTimeout(() => {
       const pending = this.pending.take(hubRequestId);
@@ -363,7 +731,12 @@ export class HubRouter {
       retryCount,
       deadline,
       tabIdBackfilledByHub,
-      fail: (error) => this.sendResponse(sessionId, prepared, browserId, { error }),
+      finishActivationTransfer,
+      // A timeout/disconnect does not prove whether the activation happened.
+      fail: (error) => {
+        finishActivationTransfer?.(false);
+        this.sendResponse(sessionId, prepared, browserId, { error });
+      },
     };
     this.pending.add(pending);
     this.sendToBrowser(browserId, {
@@ -372,11 +745,16 @@ export class HubRouter {
       id: hubRequestId,
       sessionId,
       browserId,
+      ...(session.domainPolicy && session.policyId ? { policyId: session.policyId } : {}),
     });
   }
 
   handleAgentFrame(browserId: string, frame: VtxFrameFromAgent, ws?: BrowserEntry["ws"]): void {
     if (ws !== undefined && this.browsers.get(browserId)?.ws !== ws) return;
+    if (frame.type === "policy-ack") {
+      this.handlePolicyAck(browserId, frame);
+      return;
+    }
     if (frame.type === "agent-result") {
       const pending = this.agentCommandPending.get(frame.id);
       if (!pending || pending.browserId !== browserId) return;
@@ -390,8 +768,7 @@ export class HubRouter {
       if (internal) {
         this.internalPending.delete(frame.id);
         clearTimeout(internal.timeout);
-        if (frame.error) internal.reject(new Error(frame.error.message));
-        else internal.resolve({ action: frame.action, id: frame.id, result: frame.result });
+        internal.resolve({ action: frame.action, id: frame.id, result: frame.result, error: frame.error });
         return;
       }
       const pending = this.pending.take(frame.id);
@@ -404,7 +781,9 @@ export class HubRouter {
         void this.track(this.healTab(pending));
         return;
       }
+      if (frame.error) pending.finishActivationTransfer?.(true);
       this.updateTabState(pending, frame);
+      if (!frame.error) pending.finishActivationTransfer?.(false);
       this.sendResponse(pending.sessionId, pending.request, browserId, {
         result: pending.request.action === "tab.list"
           ? this.annotateTabList(pending.sessionId, browserId, frame.result, pending.request)
@@ -426,6 +805,355 @@ export class HubRouter {
     browser.lastSeenAt = timestamp;
   }
 
+  /**
+   * Push the full per-browser policy snapshot when its fingerprint changed (or force on
+   * register/reconnect). Returns true when the browser's latest desired state is in flight
+   * (or nothing needs sending); false when the transport is unavailable.
+   */
+  private syncPoliciesForBrowser(browserId: string, force = false): boolean {
+    const browser = this.browsers.get(browserId);
+    if (!browser) return true;
+    const previousRevision = browser.policySyncRevision ?? 0;
+    const nextRevision = previousRevision + 1;
+    const sync = buildPolicySync(this.hubEpoch, nextRevision, this.sessions.values(), browser);
+    const fingerprint = policySyncFingerprint(sync);
+    // On register/reconnect also push an empty snapshot to capable extensions so any
+    // rules left from a previous hub process are cleared (new hub epoch).
+    const needsSend =
+      sync.policies.length > 0 ||
+      previousRevision > 0 ||
+      (force && hasPolicyCapability(browser));
+    if (!needsSend) return true;
+    if (!force && browser.policyLastFingerprint === fingerprint) return true;
+    const managedTabs = new Set(sync.policies.flatMap((policy) => policy.tabIds));
+    const removedTabs = [...(browser.policyManagedTabs ?? [])].filter((tabId) => !managedTabs.has(tabId));
+    for (const tabId of removedTabs) {
+      (browser.policyCleanupTabs ??= new Map()).set(tabId, Number.POSITIVE_INFINITY);
+    }
+    if (!this.sendToBrowser(browserId, sync)) return false;
+    for (const tabId of removedTabs) browser.policyCleanupTabs?.set(tabId, nextRevision);
+    browser.policyManagedTabs = managedTabs;
+    browser.policySyncRevision = nextRevision;
+    this.policyRevisions.set(browserId, nextRevision);
+    browser.policyLastFingerprint = fingerprint;
+    browser.policySyncError = undefined;
+    return true;
+  }
+
+  private syncPoliciesForSession(sessionId: string): void {
+    const affected = new Set<string>();
+    const session = this.sessions.get(sessionId);
+    if (session?.browserId) affected.add(session.browserId);
+    if (session?.lastBrowserId) affected.add(session.lastBrowserId);
+    for (const browser of this.browsers.values()) {
+      if (browser.sessions.has(sessionId)) affected.add(browser.browserId);
+      for (const owner of browser.tabOwner.values()) {
+        if (owner === sessionId) {
+          affected.add(browser.browserId);
+          break;
+        }
+      }
+    }
+    for (const browserId of affected) this.syncPoliciesForBrowser(browserId);
+  }
+
+  private browserIdsForSession(session: SessionEntry): Set<string> {
+    const ids = new Set<string>();
+    if (session.browserId) ids.add(session.browserId);
+    if (session.lastBrowserId) ids.add(session.lastBrowserId);
+    for (const browser of this.browsers.values()) {
+      if (browser.sessions.has(session.sessionId)) ids.add(browser.browserId);
+      for (const owner of browser.tabOwner.values()) {
+        if (owner === session.sessionId) {
+          ids.add(browser.browserId);
+          break;
+        }
+      }
+    }
+    return ids;
+  }
+
+  private handlePolicyAck(browserId: string, ack: VtxPolicyAck): void {
+    const browser = this.browsers.get(browserId);
+    if (!browser) return;
+    if (ack.epoch !== this.hubEpoch) return;
+    const currentRevision = browser.policySyncRevision ?? 0;
+    if (currentRevision <= 0 || ack.revision !== currentRevision) return;
+    if (ack.error) {
+      browser.policySyncError = ack.error;
+      this.onWarn("domain policy sync ack failed", {
+        browserId,
+        revision: ack.revision,
+        code: ack.error.code,
+        message: ack.error.message,
+      });
+      this.rejectPolicyWaiters(browserId, domainPolicySyncFailedPayload("policy sync", ack.error));
+      return;
+    }
+    browser.policyAckRevision = ack.revision;
+    browser.policySyncError = undefined;
+    for (const [tabId, revision] of browser.policyCleanupTabs ?? []) {
+      if (revision <= ack.revision) browser.policyCleanupTabs?.delete(tabId);
+    }
+    this.resolvePolicyWaiters(browserId);
+  }
+
+  private addPolicyWaiter(browserId: string, waiter: PolicyWaiter): void {
+    let bucket = this.policyWaiters.get(browserId);
+    if (!bucket) {
+      bucket = new Set();
+      this.policyWaiters.set(browserId, bucket);
+    }
+    bucket.add(waiter);
+  }
+
+  private removePolicyWaiter(browserId: string, waiter: PolicyWaiter): void {
+    const bucket = this.policyWaiters.get(browserId);
+    if (!bucket) return;
+    bucket.delete(waiter);
+    if (bucket.size === 0) this.policyWaiters.delete(browserId);
+  }
+
+  private resolvePolicyWaiters(browserId: string): void {
+    const bucket = this.policyWaiters.get(browserId);
+    if (!bucket) return;
+    this.policyWaiters.delete(browserId);
+    for (const waiter of bucket) waiter.resolve();
+  }
+
+  private rejectPolicyWaiters(browserId: string, error: VtxErrorPayload): void {
+    const bucket = this.policyWaiters.get(browserId);
+    if (!bucket) return;
+    this.policyWaiters.delete(browserId);
+    for (const waiter of bucket) waiter.reject(error);
+  }
+
+  private waitForPolicyAck(
+    browser: BrowserEntry,
+    action: string,
+    deadline: number,
+  ): Promise<VtxErrorPayload | null> {
+    const revision = browser.policySyncRevision ?? 0;
+    if (revision > 0 && (browser.policyAckRevision ?? 0) === revision) {
+      return Promise.resolve(null);
+    }
+    if (deadline <= this.now()) {
+      return Promise.resolve(domainPolicyUnavailablePayload({ action, reason: "sync-timeout" }));
+    }
+    return new Promise((resolve) => {
+      let waiter!: PolicyWaiter;
+      const timer = setTimeout(() => {
+        this.removePolicyWaiter(browser.browserId, waiter);
+        resolve(domainPolicyUnavailablePayload({ action, reason: "sync-timeout" }));
+      }, Math.max(0, deadline - this.now()));
+      waiter = {
+        timer,
+        resolve: () => {
+          clearTimeout(timer);
+          resolve(null);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          resolve(error);
+        },
+      };
+      this.addPolicyWaiter(browser.browserId, waiter);
+    });
+  }
+
+  private async ensurePolicyReadyForRequest(
+    session: SessionEntry,
+    browser: BrowserEntry,
+    action: string,
+    deadline: number,
+  ): Promise<VtxErrorPayload | null> {
+    if (!session.domainPolicy || !session.policyId) return null;
+    if (!hasPolicyCapability(browser)) {
+      return domainPolicyUnavailablePayload({
+        action,
+        reason: "missing-capability",
+        message: `Browser does not advertise domain-policy capability for ${action}; update and reload the extension`,
+      });
+    }
+    if (browser.policySyncError) {
+      return domainPolicySyncFailedPayload(action, browser.policySyncError);
+    }
+    const synced = this.syncPoliciesForBrowser(browser.browserId);
+    if (!synced) {
+      return domainPolicyUnavailablePayload({
+        action,
+        reason: "sync-timeout",
+        message: `Browser agent is unavailable for domain policy sync before ${action}`,
+      });
+    }
+    if ((browser.policySyncRevision ?? 0) === 0) {
+      return domainPolicyUnavailablePayload({
+        action,
+        reason: "sync-timeout",
+        message: `Domain policy was not synced before ${action}`,
+      });
+    }
+    return this.waitForPolicyAck(browser, action, deadline);
+  }
+
+  private async createPolicyTab(
+    session: SessionEntry,
+    browser: BrowserEntry,
+    request: VtxRequest,
+    policyId: string | null,
+    deadline: number,
+  ): Promise<void> {
+    const browserId = browser.browserId;
+    const sessionId = session.sessionId;
+    const params = request.params ?? {};
+    const respondError = (error: VtxErrorPayload) => {
+      if (this.sessions.get(sessionId) === session) this.sendResponse(sessionId, request, browserId, { error });
+    };
+    try {
+      const created = await this.callBrowser(browserId, sessionId, {
+        action: "tab.create", id: request.id, params: { ...params, url: "about:blank" },
+      }, Math.max(0, deadline - this.now()));
+      if (created.error) { respondError(created.error); return; }
+      const tab = created.result as { id?: unknown; tabId?: unknown } | undefined;
+      const tabId = typeof tab?.id === "number" ? tab.id : typeof tab?.tabId === "number" ? tab.tabId : undefined;
+      if (tabId === undefined) {
+        respondError(this.error(VtxErrorCode.INTERNAL_ERROR, "tab.create did not return a tab id"));
+        return;
+      }
+      if (!this.isBoundToBrowser(session, browserId, browser) || session.policyId !== policyId) {
+        respondError(this.error(VtxErrorCode.DOMAIN_POLICY_BLOCKED, "Session or domain policy changed after creating the blank tab"));
+        return;
+      }
+      this.claimTab(session, browser, tabId, shouldBecomeCurrentAfterCreate(params));
+      const sent = this.syncPoliciesForBrowser(browserId);
+      const syncError = sent
+        ? await this.ensurePolicyReadyForRequest(session, browser, request.action, deadline)
+        : domainPolicyUnavailablePayload({ action: request.action, reason: "sync-timeout" });
+      if (syncError) { respondError(syncError); return; }
+      if (!this.isBoundToBrowser(session, browserId, browser) || session.policyId !== policyId ||
+          browser.tabOwner.get(tabId) !== sessionId) {
+        respondError(this.error(VtxErrorCode.DOMAIN_POLICY_BLOCKED, "Session, tab ownership, or domain policy changed before navigation"));
+        return;
+      }
+      const navigated = await this.callBrowser(browserId, sessionId, {
+        action: "page.navigate", id: request.id, tabId, policyId: policyId ?? undefined,
+        params: { url: params.url, waitForLoad: false },
+      }, Math.max(0, deadline - this.now()));
+      if (navigated.error) { respondError(navigated.error); return; }
+      const result = typeof navigated.result === "object" && navigated.result !== null
+        ? navigated.result as { url?: unknown; title?: unknown } : {};
+      if (this.sessions.get(sessionId) === session) {
+        this.sendResponse(sessionId, request, browserId, {
+          result: { id: tabId, url: result.url, title: result.title },
+        });
+      }
+    } catch (error: unknown) {
+      respondError(error instanceof InternalRequestTimeoutError
+        ? this.error(VtxErrorCode.TIMEOUT, `Request ${request.action} timed out`, RPC_TIMEOUT_HINT)
+        : this.error(VtxErrorCode.DOMAIN_POLICY_UNAVAILABLE, `Could not create a policy-protected tab: ${error instanceof Error ? error.message : String(error)}`));
+    }
+  }
+
+  private async enforceTabPolicy(
+    session: SessionEntry,
+    browser: BrowserEntry,
+    prepared: VtxRequest,
+    deadline: number,
+  ): Promise<VtxErrorPayload | null> {
+    const policy = session.domainPolicy;
+    if (!policy || !session.policyId) return null;
+    const action = prepared.action;
+    if (DOMAIN_POLICY_EXEMPT_ACTIONS.has(action)) return null;
+    const params = prepared.params ?? {};
+    if (action === "page.navigate" && typeof params.url === "string") {
+      const reason = evaluateDestinationUrl(params.url, policy);
+      if (reason) {
+        return domainPolicyBlockedPayload({
+          policyId: session.policyId,
+          action,
+          url: params.url,
+          ...(prepared.tabId !== undefined ? { tabId: prepared.tabId } : {}),
+          reason,
+        });
+      }
+    }
+    if (action === "tab.create") {
+      if (typeof params.url === "string") {
+        const reason = evaluateDestinationUrl(params.url, policy);
+        if (reason) {
+          return domainPolicyBlockedPayload({
+            policyId: session.policyId,
+            action,
+            url: params.url,
+            reason,
+          });
+        }
+      }
+      return null;
+    }
+    let targetTabId = prepared.tabId;
+    if (
+      (action === "tab.activate" || action === "tab.close" || action === "tab.getInfo") &&
+      typeof params.tabId === "number"
+    ) {
+      targetTabId = params.tabId;
+    }
+    if (targetTabId === undefined) return null;
+    let info: VtxResponse;
+    try {
+      info = await this.callBrowser(
+        browser.browserId,
+        session.sessionId,
+        {
+          action: "tab.getInfo",
+          params: { tabId: targetTabId },
+          id: `hub-policy-tab-info-${++this.internalRequestCounter}`,
+        },
+        Math.max(0, deadline - this.now()),
+      );
+    } catch (error: unknown) {
+      if (error instanceof InternalRequestTimeoutError) {
+        return vtxError(
+          VtxErrorCode.TIMEOUT,
+          `Request ${action} timed out while checking the target tab policy`,
+          undefined,
+          { hint: RPC_TIMEOUT_HINT },
+        ).toJSON();
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      return domainPolicyUnavailablePayload({
+        action,
+        reason: "sync-timeout",
+        message: `Could not verify target tab URL before ${action}: ${message}`,
+      });
+    }
+    if (info.error) return info.error;
+    const result = typeof info.result === "object" && info.result !== null
+      ? (info.result as { url?: unknown })
+      : null;
+    const tabUrl = typeof result?.url === "string" ? result.url : undefined;
+    if (tabUrl === undefined) {
+      return domainPolicyBlockedPayload({
+        policyId: session.policyId,
+        action,
+        tabId: targetTabId,
+        reason: "url-unavailable",
+      });
+    }
+    const reason = evaluateCurrentTabUrl(tabUrl, policy);
+    if (reason) {
+      return domainPolicyBlockedPayload({
+        policyId: session.policyId,
+        action,
+        url: tabUrl,
+        tabId: targetTabId,
+        hostname: hostnameOf(tabUrl),
+        reason,
+      });
+    }
+    return null;
+  }
+
   registerBrowser(entry: BrowserEntry): void {
     const lost = this.lostBrowsers.get(entry.browserId);
     const restored = lost && lost.expiresAt > this.now();
@@ -434,7 +1162,12 @@ export class HubRouter {
       : entry;
     this.lostBrowsers.delete(entry.browserId);
     this.browsers.set(next);
+    // Every new browser-agent socket must re-ack the current policy state before policy actions run.
+    next.policySyncRevision = this.policyRevisions.get(entry.browserId) ?? 0;
+    next.policyAckRevision = 0;
+    next.policySyncError = undefined;
 
+    const restoredToFlush: SessionEntry[] = [];
     if (restored && isBrowserWireCompatible(next)) {
       for (const sessionId of next.sessions) {
         const session = this.sessions.get(sessionId);
@@ -446,7 +1179,7 @@ export class HubRouter {
           browserId: entry.browserId,
           browserLabel: entry.label,
         });
-        this.flushBuffer(session);
+        restoredToFlush.push(session);
       }
     } else if (restored) {
       // 不兼容 wire 的浏览器复归：不恢复绑定，后续请求由 ensureBrowser 报 WIRE_VERSION_INCOMPATIBLE
@@ -458,6 +1191,8 @@ export class HubRouter {
         session.rebindUntil = 0;
       }
     }
+    this.syncPoliciesForBrowser(entry.browserId, true);
+    for (const session of restoredToFlush) this.flushBuffer(session);
     this.assignWaitingSessions(entry.browserId);
   }
 
@@ -482,6 +1217,14 @@ export class HubRouter {
       opener: new Map(browser.opener),
     };
     this.lostBrowsers.set(browserId, { entry: snapshot, expiresAt });
+    this.rejectPolicyWaiters(
+      browserId,
+      domainPolicyUnavailablePayload({
+        action: "policy sync",
+        reason: "sync-timeout",
+        message: "Browser agent disconnected while waiting for domain policy sync",
+      }),
+    );
     this.failInternal(browserId, new Error("Browser agent disconnected"));
     this.failAgentCommands(browserId, new Error("Browser agent disconnected"));
     for (const session of this.sessions.values()) {
@@ -509,6 +1252,7 @@ export class HubRouter {
       session.lastSeenAt = this.now();
       return;
     }
+    const affectedBrowsers = this.browserIdsForSession(session);
     this.failInternalForSession(sessionId, new Error("Session disconnected"));
     this.pending.failSession(sessionId, this.error(VtxErrorCode.EXTENSION_NOT_CONNECTED, "Session disconnected"));
     if (session.browserId) {
@@ -521,6 +1265,7 @@ export class HubRouter {
       }
     }
     this.sessions.delete(sessionId);
+    for (const browserId of affectedBrowsers) this.syncPoliciesForBrowser(browserId);
   }
 
   assignSession(session: SessionEntry, notify = true): string | null {
@@ -539,13 +1284,17 @@ export class HubRouter {
   }
 
   cleanupSession(session: SessionEntry): void {
+    const affectedBrowsers = this.browserIdsForSession(session);
     const cleanupError = this.error(VtxErrorCode.EXTENSION_NOT_CONNECTED, "Virtual session was collected");
     this.pending.failSession(session.sessionId, cleanupError);
     this.failInternalForSession(session.sessionId, new Error(cleanupError.message));
     session.claiming = null;
     session.buffer.splice(0);
     this.clearSessionBinding(session);
+    session.domainPolicy = null;
+    session.policyId = null;
     session.sink = undefined;
+    for (const browserId of affectedBrowsers) this.syncPoliciesForBrowser(browserId);
   }
 
   rebindSession(session: SessionEntry, browserId: string, notify = false): string | null {
@@ -556,6 +1305,7 @@ export class HubRouter {
     ) {
       return browserId;
     }
+    const affectedBrowsers = this.browserIdsForSession(session);
     const rebindError = this.error(VtxErrorCode.EXTENSION_NOT_CONNECTED, "Session browser binding changed");
     this.pending.failSession(session.sessionId, rebindError);
     this.failInternalForSession(session.sessionId, new Error(rebindError.message));
@@ -575,6 +1325,10 @@ export class HubRouter {
         browserLabel: browser.label,
       });
     }
+    for (const oldBrowserId of affectedBrowsers) {
+      if (oldBrowserId !== browserId) this.syncPoliciesForBrowser(oldBrowserId);
+    }
+    this.syncPoliciesForBrowser(browserId);
     this.flushBuffer(session);
     return browserId;
   }
@@ -583,6 +1337,14 @@ export class HubRouter {
     const browser = this.browsers.get(browserId);
     if (!browser) return;
     const stamped = { ...event, type: "event", browserId };
+    if (event.event === VtxEventType.POLICY_BLOCKED) {
+      const data = typeof event.data === "object" && event.data !== null
+        ? event.data as { sessionId?: unknown } : {};
+      if (typeof data.sessionId === "string" && browser.sessions.has(data.sessionId) && this.sessions.has(data.sessionId)) {
+        this.sendToSession(data.sessionId, stamped);
+      }
+      return;
+    }
     if (event.tabId != null) {
       const owner = browser.tabOwner.get(event.tabId);
       if (owner && this.sessions.has(owner)) {
@@ -780,10 +1542,18 @@ export class HubRouter {
         if (session.currentTabId === closedId) session.currentTabId = null;
       }
     }
+    if (
+      pending.request.action === "tab.create" ||
+      pending.request.action === "tab.activate" ||
+      pending.request.action === "tab.close"
+    ) {
+      this.syncPoliciesForBrowser(pending.browserId);
+    }
   }
 
   private shouldHealTab(pending: HubPending, response: VtxResponse): boolean {
     return response.error?.code === VtxErrorCode.TAB_NOT_FOUND &&
+      !pending.finishActivationTransfer &&
       pending.tabIdBackfilledByHub &&
       (pending.retryCount ?? 0) === 0;
   }
@@ -806,6 +1576,8 @@ export class HubRouter {
   }
 
   private requestTabId(request: VtxRequest): number | undefined {
+    if ((request.action === "tab.activate" || request.action === "tab.close" || request.action === "tab.getInfo") &&
+        typeof request.params?.tabId === "number") return request.params.tabId;
     if (typeof request.tabId === "number") return request.tabId;
     return typeof request.params?.tabId === "number" ? request.params.tabId : undefined;
   }
@@ -862,6 +1634,7 @@ export class HubRouter {
       }
       browser.tabOwner.delete(event.tabId);
       browser.opener.delete(event.tabId);
+      this.syncPoliciesForBrowser(browserId);
       return;
     }
     if (event.event !== VtxEventType.USER_OPENED_TAB) return;
@@ -872,7 +1645,10 @@ export class HubRouter {
     browser.opener.set(event.tabId, { openerTabId: data.openerTabId, at: this.now() });
     const ownerId = browser.tabOwner.get(data.openerTabId);
     const owner = ownerId ? this.sessions.get(ownerId) : undefined;
-    if (owner) this.claimTab(owner, browser, event.tabId, false);
+    if (owner) {
+      this.claimTab(owner, browser, event.tabId, false);
+      this.syncPoliciesForBrowser(browserId);
+    }
   }
 
   private annotateTabList(
@@ -920,7 +1696,7 @@ export class HubRouter {
         this.internalPending.delete(id);
         reject(new InternalRequestTimeoutError(request.action));
       }, timeoutMs);
-      this.internalPending.set(id, { browserId, sessionId, resolve, reject, timeout });
+      this.internalPending.set(id, { browserId, sessionId, tabId: request.tabId, resolve, reject, timeout });
       this.sendToBrowser(browserId, {
         ...request,
         type: "request",

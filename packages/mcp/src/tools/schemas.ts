@@ -853,6 +853,35 @@ function verifyTools(): ToolDef[] {
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
+// Domain policy（1 个，cap:"policy" opt-in）
+// ──────────────────────────────────────────────────────────────────────────────
+
+function domainPolicyTools(): ToolDef[] {
+  return [
+    {
+      name: "vortex_domain_policy",
+      action: "__mcp_domain_policy__",
+      description:
+        "OPT-IN (cap:policy). Get or set this session's domain policy (allowedDomains/blockedDomains)." +
+        " op=get returns the active normalized policy; op=set requires policy as an object" +
+        " ({allowedDomains?, blockedDomains?}) or null to clear. Omitted/undefined policy is rejected.",
+      cap: "policy",
+      schema: {
+        type: "object",
+        properties: {
+          op: { type: "string", enum: ["get", "set"] },
+          policy: {
+            description:
+              "Policy object {allowedDomains?: string[], blockedDomains?: string[]} or null to clear. Required for op=set.",
+          },
+        },
+        required: ["op"],
+      },
+    },
+  ];
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
 // 导出
 // ──────────────────────────────────────────────────────────────────────────────
 
@@ -860,6 +889,7 @@ export function getAllToolDefs(): ToolDef[] {
   return [
     ...diagnosticsTools(),
     ...devTools(),
+    ...domainPolicyTools(),
     ...eventsTools(),
     ...observeTools(),
     ...tabTools(),

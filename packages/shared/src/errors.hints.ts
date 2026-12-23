@@ -421,6 +421,16 @@ export const DEFAULT_ERROR_META: Record<VtxErrorCode, VtxErrorMeta> = {
     hint: "requestId is not in this tab's network log. Call vortex_debug_read with source='network' and pattern='<url substring>' to list requests, then call it again with source='request' and reqid=<the returned requestId>.",
     recoverable: true,
   },
+
+  // -- 会话域名策略（@since 4.2.0）--
+  DOMAIN_POLICY_BLOCKED: {
+    hint: "Action blocked by this session's domain policy (allowed/blocked hostnames). Use an allowed URL, or update or clear the policy via CLI `vortex policy clear` / `vortex policy set`, then retry the action.",
+    recoverable: false,
+  },
+  DOMAIN_POLICY_UNAVAILABLE: {
+    hint: "This session's domain policy is unavailable (browser capability missing, extension DNR not ready, or policy sync failed). Reload the extension and retry the action; use CLI `vortex policy clear` to disable the policy if it keeps failing.",
+    recoverable: true,
+  },
 };
 
 /**

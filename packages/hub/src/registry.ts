@@ -1,4 +1,4 @@
-import type { VtxRequest, WireCompatibility } from "@vortex-browser/shared";
+import type { NormalizedDomainPolicy, VtxErrorPayload, VtxRequest, WireCompatibility } from "@vortex-browser/shared";
 import type { WebSocket } from "ws";
 import { compareBrowsers, matchBrowser } from "./browser-match.js";
 
@@ -14,6 +14,16 @@ export interface BrowserEntry {
   extensionWireVersion?: number;
   wireCompatible?: boolean;
   wireVerdict?: { server: WireCompatibility; extension: WireCompatibility };
+  /** browser-agent hello 声明的能力（如 "domain-policy"）。 */
+  capabilities?: Set<string>;
+  /** 域名策略同步：最近一次下发 revision / 已确认 revision / 失败信息。 */
+  policySyncRevision?: number;
+  policyAckRevision?: number;
+  policySyncError?: VtxErrorPayload;
+  policyLastFingerprint?: string;
+  /** Tabs whose previous owner's DNR rules have not yet been cleared successfully. */
+  policyCleanupTabs?: Map<number, number>;
+  policyManagedTabs?: Set<number>;
   buildStamp?: string;
   extDist?: string;
   repoRoot?: string;
@@ -47,6 +57,9 @@ export interface SessionEntry {
   /** 用户指定的浏览器偏好，存原始字符串以便浏览器晚到时仍能绑上 */
   browserPref: string | null;
   strictTab: boolean;
+  /** 会话级域名策略（默认 null = 关闭）与 hub 权威 policyId。 */
+  domainPolicy: NormalizedDomainPolicy | null;
+  policyId: string | null;
 }
 
 export class SessionRegistry {

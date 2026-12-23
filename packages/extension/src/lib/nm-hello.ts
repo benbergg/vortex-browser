@@ -26,6 +26,7 @@ export async function sendNmHello(
     label: currentBrowserLabel(),
     extensionVersion: EXTENSION_VERSION,
     wireVersion: VTX_WIRE_VERSION,
+    capabilities: ["domain-policy"],
     buildStamp: BUILD_STAMP,
   });
 }

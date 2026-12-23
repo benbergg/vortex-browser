@@ -179,6 +179,8 @@ export class WsHub {
       claiming: null,
       browserPref: null,
       strictTab: process.env.VORTEX_STRICT_TAB === "1",
+      domainPolicy: null,
+      policyId: null,
     };
     session.ws = ws;
     session.role = hello.role;
@@ -230,6 +232,9 @@ export class WsHub {
       ws,
       peerVersion: hello.peerVersion ?? "unknown",
       extensionVersion: hello.extensionVersion,
+      capabilities: new Set(Array.isArray(hello.capabilities) ? hello.capabilities.filter((cap): cap is string => typeof cap === "string") : []),
+      policySyncRevision: 0,
+      policyAckRevision: 0,
       buildStamp: hello.buildStamp,
       extDist: hello.extDist,
       repoRoot: hello.repoRoot,
@@ -244,6 +249,10 @@ export class WsHub {
     entry.label = hello.label ?? entry.label;
     entry.peerVersion = hello.peerVersion ?? entry.peerVersion;
     entry.extensionVersion = hello.extensionVersion ?? entry.extensionVersion;
+    const capabilities = new Set(Array.isArray(hello.capabilities) ? hello.capabilities.filter((cap): cap is string => typeof cap === "string") : []);
+    entry.capabilities = capabilities;
+    if (entry.policySyncRevision === undefined) entry.policySyncRevision = 0;
+    if (entry.policyAckRevision === undefined) entry.policyAckRevision = 0;
     entry.buildStamp = hello.buildStamp ?? entry.buildStamp;
     entry.extDist = hello.extDist ?? entry.extDist;
     entry.repoRoot = hello.repoRoot ?? entry.repoRoot;
@@ -297,7 +306,7 @@ export class WsHub {
       return;
     }
     if (peer.role === "browser-agent") {
-      if (frame.type === "response" || frame.type === "event" || frame.type === "agent-result") {
+      if (frame.type === "response" || frame.type === "event" || frame.type === "agent-result" || frame.type === "policy-ack") {
         this.router.handleAgentFrame(peer.id, frame, ws);
       }
       return;

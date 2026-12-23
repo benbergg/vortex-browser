@@ -26,11 +26,17 @@ import { registerQueryHandlers } from "./handlers/query.js";
 import { registerVerifyHandlers } from "./handlers/verify.js";
 import { EventDispatcher, registerEventSources } from "./events/dispatcher.js";
 import { ensureSnapshotHydrated } from "./lib/snapshot-store.js";
+import { DomainPolicyController } from "./lib/domain-policy-sync.js";
 
 // SW 启动即非阻塞恢复持久化快照；首个带快照的请求会再等待同一个 promise
 void ensureSnapshotHydrated();
 
-const router = new ActionRouter();
+let policyController: DomainPolicyController | null = null;
+const router = new ActionRouter({
+  policyGuard: async (request) => {
+    if (policyController) await policyController.guardRequest(request);
+  },
+});
 const debuggerMgr = new DebuggerManager();
 
 // 不需要 debugger/nm 的 handler
@@ -61,7 +67,15 @@ const nm = new NativeMessagingClient(
       // reload-extension 控制消息。chrome.runtime.reload() 会让 Chrome 重读
       // load-unpacked 的磁盘 dist，service worker 上下文会被重建，native
       // messaging port 会断开——background 重启后会重新连上新的 server 进程。
-      const ctl = msg as { type: "control"; action: string; reason?: string };
+      const ctl = msg as
+        | { type: "control"; action: "reload-extension"; reason?: string }
+        | {
+          type: "control";
+          action: "policy-sync";
+          epoch: string;
+          revision: number;
+          policies: unknown[];
+        };
       if (ctl.action === "reload-extension") {
         console.warn(
           `[vortex] reloading extension due to dist change (${ctl.reason ?? "<no reason>"})`,
@@ -69,11 +83,20 @@ const nm = new NativeMessagingClient(
         // 用 setTimeout 让这条 console 先 flush，同时给上层 onMessage
         // 链路一个 tick 的余地（非必需但更稳）。
         setTimeout(() => chrome.runtime.reload(), 50);
+      } else if (ctl.action === "policy-sync") {
+        void policyController?.applySync({
+          epoch: ctl.epoch,
+          revision: ctl.revision,
+          policies: ctl.policies,
+        });
       }
     }
   },
   () => {
     console.warn("[vortex] NM disconnected, will reconnect on next alarm");
+    void policyController?.resetOnDisconnect().catch((error: unknown) => {
+      console.error("[vortex] domain policy cleanup failed", error);
+    });
   },
   () => {
     void sendNmHello(nm).catch((error: unknown) => {
@@ -86,6 +109,16 @@ const nm = new NativeMessagingClient(
 const eventDispatcher = new EventDispatcher(nm);
 registerEventSources(eventDispatcher);
 registerEventHandlers(router, eventDispatcher);
+
+// 域名策略同步/DNR/弹窗守卫（默认策略为空时零额外规则）
+policyController = new DomainPolicyController({
+  sendAck: (ack) => {
+    nm.send({ type: "policy_ack", ...ack });
+  },
+  emitBlocked: (data, tabId) => {
+    eventDispatcher.emit(VtxEventType.POLICY_BLOCKED, data, { tabId });
+  },
+});
 
 // content script → background 的事件中继（F6/F7）
 chrome.runtime.onMessage.addListener((rawMsg, sender) => {

@@ -58,6 +58,7 @@ export interface HubLinkOptions {
 interface PendingRequest {
   action: string;
   sessionId?: string;
+  policyId?: string;
   browserId?: string;
 }
 
@@ -199,6 +200,10 @@ export class HubLink {
     }
     if (message.type === "event") {
       this.handleNmEvent(message);
+      return;
+    }
+    if (message.type === "policy_ack") {
+      this.handleNmPolicyAck(message);
     }
   }
 
@@ -247,6 +252,7 @@ export class HubLink {
       extensionVersion: this.nativeHello.extensionVersion || this.extensionVersion,
       extensionWireVersion: this.nativeHello.wireVersion,
       serverWireVersion: VTX_WIRE_VERSION,
+      ...(Array.isArray(this.nativeHello.capabilities) ? { capabilities: this.nativeHello.capabilities } : {}),
       ...(buildStamp ? { buildStamp } : {}),
       ...(this.nativeHello.label ? { label: this.nativeHello.label } : {}),
       extDist: this.extensionDist,
@@ -274,6 +280,10 @@ export class HubLink {
     }
     if (message.type === "agent-command" && typeof message.id === "string") {
       void this.handleAgentCommand(message as unknown as VtxAgentCommand);
+      return;
+    }
+    if (message.type === "policy-sync") {
+      this.handleHubPolicySync(message);
       return;
     }
     if (message.type === "request") {
@@ -328,6 +338,7 @@ export class HubLink {
     this.pending.set(request.id, {
       action: request.action,
       sessionId: request.sessionId,
+      policyId: request.policyId,
       browserId: request.browserId,
     });
     // 探测可能是异步的，串成一条链保序，别让后发的请求越过 click
@@ -343,6 +354,8 @@ export class HubLink {
         args,
         requestId: request.id,
         tabId: request.tabId,
+        ...(request.sessionId !== undefined ? { sessionId: request.sessionId } : {}),
+        ...(request.policyId !== undefined ? { policyId: request.policyId } : {}),
         strictTab: request.strictTab,
       } as NmRequest);
     }).catch(() => undefined);
@@ -362,6 +375,38 @@ export class HubLink {
       browserId: pending.browserId,
     };
     this.socket.send(JSON.stringify(response));
+  }
+
+  private handleHubPolicySync(message: Record<string, unknown>): void {
+    if (
+      typeof message.epoch !== "string" ||
+      typeof message.revision !== "number" ||
+      !Array.isArray(message.policies)
+    ) {
+      return;
+    }
+    this.sendToExtension({
+      type: "control",
+      action: "policy-sync",
+      epoch: message.epoch,
+      revision: message.revision,
+      policies: message.policies as Extract<
+        Extract<NmMessageFromServer, { type: "control" }>,
+        { action: "policy-sync" }
+      >["policies"],
+    });
+  }
+
+  private handleNmPolicyAck(
+    message: Extract<NmMessageFromExtension, { type: "policy_ack" }>,
+  ): void {
+    if (!this.socket || this.socket.readyState !== SOCKET_OPEN) return;
+    this.socket.send(JSON.stringify({
+      type: "policy-ack",
+      epoch: message.epoch,
+      revision: message.revision,
+      ...(message.error ? { error: message.error } : {}),
+    }));
   }
 
   private handleNmEvent(message: Extract<NmMessageFromExtension, { type: "event" }>): void {

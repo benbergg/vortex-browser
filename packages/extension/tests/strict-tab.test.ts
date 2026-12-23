@@ -40,6 +40,6 @@ describe("strict tab guard", () => {
 
     expect(response.error).toBeUndefined();
     expect(response.result).toEqual({ tabId: undefined });
-    expect(handler).toHaveBeenCalledWith({}, undefined);
+    expect(handler).toHaveBeenCalledWith({}, undefined, expect.objectContaining({ strictTab: false }));
   });
 });

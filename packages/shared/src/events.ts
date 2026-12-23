@@ -18,6 +18,7 @@ export const VtxEventType = {
 
   // notice
   PAGE_NAVIGATED: "page.navigated",
+  POLICY_BLOCKED: "policy.blocked",
   NETWORK_ERROR_DETECTED: "network.error_detected",
   CONSOLE_ERROR: "console.error",
   FORM_SUBMITTED: "form.submitted",
@@ -41,6 +42,7 @@ export const EVENT_LEVEL: Record<string, VtxEventLevel> = {
   "download.completed": "urgent",
   "extension.disconnected": "urgent",
   "page.navigated": "notice",
+  "policy.blocked": "notice",
   "network.error_detected": "notice",
   "console.error": "notice",
   "form.submitted": "notice",

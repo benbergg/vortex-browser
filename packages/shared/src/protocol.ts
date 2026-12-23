@@ -104,6 +104,8 @@ export interface VtxRequest {
   id: string;
   tabId?: number;
   sessionId?: string;
+  /** 该请求所属会话当前激活的域名策略 id；无策略/旧端缺失。 */
+  policyId?: string;
   browserId?: string;
   tabIdBackfilled?: boolean;
   strictTab?: boolean;
@@ -141,6 +143,8 @@ export interface NmRequest {
   args: Record<string, unknown>;
   requestId: string;
   tabId?: number;
+  sessionId?: string;
+  policyId?: string;
   strictTab?: boolean;
 }
 
@@ -183,30 +187,68 @@ export interface NmHello {
   extensionVersion: string;
   /** 扩展构建期 wireVersion；旧扩展缺失，server/hub 按 unknown 处理。 */
   wireVersion?: number;
+  /** 扩展支持的可选能力（如 "domain-policy"）；旧扩展缺失。 */
+  capabilities?: string[];
   buildStamp?: string;
   label?: string;
+}
+
+/** 单个会话在一台浏览器上的域名策略快照。 */
+export interface VtxPolicyEntry {
+  sessionId: string;
+  policyId: string;
+  allowedDomains: string[];
+  blockedDomains: string[];
+  tabIds: number[];
+}
+
+/** Hub→browser-agent：全量重推当前活跃策略与受管 tabIds。 */
+export interface VtxPolicySync {
+  type: "policy-sync";
+  epoch: string;
+  revision: number;
+  policies: VtxPolicyEntry[];
+}
+
+/** browser-agent→Hub：扩展应用 DNR 与映射后的确认（带失败原因）。 */
+export interface VtxPolicyAck {
+  type: "policy-ack";
+  epoch: string;
+  revision: number;
+  error?: VtxErrorPayload;
 }
 
 /**
  * Server→Extension 控制消息。@since 0.4.0
  *
- * 目前仅支持 `reload-extension`：server 端 watcher 检测到扩展 dist 变化后
- * 向扩展推送此消息，扩展侧调 `chrome.runtime.reload()` 自重载并读取新 dist，
- * 避免每次 `pnpm -C packages/extension build` 后人工去 `chrome://extensions`
- * 点刷新。与 MCP 的 O-3 `fs.watch` 自 exit 对称。
+ * - `reload-extension`：server 端 watcher 检测到扩展 dist 变化后向扩展推送此消息，
+ *   扩展侧调 `chrome.runtime.reload()` 自重载并读取新 dist，避免每次
+ *   `pnpm -C packages/extension build` 后人工去 `chrome://extensions` 点刷新。
+ * - `policy-sync`：转发 hub 下发的域名策略全量快照（@since 4.2.0）。
  */
-export interface NmControl {
-  type: "control";
-  action: "reload-extension";
-  /** 可选：方便扩展侧日志打点/调试，不影响行为 */
-  reason?: string;
+export type NmControl =
+  | { type: "control"; action: "reload-extension"; reason?: string }
+  | {
+    type: "control";
+    action: "policy-sync";
+    epoch: string;
+    revision: number;
+    policies: VtxPolicyEntry[];
+  };
+
+/** Extension→Server：域名策略 DNR/映射应用结果。 */
+export interface NmPolicyAck {
+  type: "policy_ack";
+  epoch: string;
+  revision: number;
+  error?: VtxErrorPayload;
 }
 
 export type NmMessageFromServer = NmRequest | NmPing | NmControl;
-export type NmMessageFromExtension = NmResponse | NmEvent | NmResponseChunk | NmPong | NmHello;
+export type NmMessageFromExtension = NmResponse | NmEvent | NmResponseChunk | NmPong | NmHello | NmPolicyAck;
 export type NmMessage = NmMessageFromServer | NmMessageFromExtension;
 
 export type VtxFrameFromClient = VtxHello | VtxRequest | VtxHeartbeat;
 export type VtxFrameToClient = VtxWelcome | VtxNotice | VtxResponse | VtxEvent;
-export type VtxFrameFromAgent = VtxHello | VtxHeartbeat | VtxResponse | VtxEvent | VtxAgentResult;
-export type VtxFrameToAgent = VtxWelcome | VtxNotice | VtxRequest | VtxAgentCommand;
+export type VtxFrameFromAgent = VtxHello | VtxHeartbeat | VtxResponse | VtxEvent | VtxAgentResult | VtxPolicyAck;
+export type VtxFrameToAgent = VtxWelcome | VtxNotice | VtxRequest | VtxAgentCommand | VtxPolicySync;

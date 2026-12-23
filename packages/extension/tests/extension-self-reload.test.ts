@@ -33,7 +33,7 @@ const BG = readFileSync(
 
 describe("shared protocol NmControl (@since 0.4.0)", () => {
   it("defines NmControl with type 'control' and action 'reload-extension'", () => {
-    expect(PROTOCOL).toMatch(/interface\s+NmControl\s*{/);
+    expect(PROTOCOL).toMatch(/(?:interface\s+NmControl\s*\{|type\s+NmControl\s*=)/);
     expect(PROTOCOL).toMatch(/type:\s*["']control["']/);
     expect(PROTOCOL).toMatch(/action:\s*["']reload-extension["']/);
   });

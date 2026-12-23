@@ -109,6 +109,13 @@ export const VtxErrorCode = {
    *  （tab 未订阅 / 日志已清 / tab 已关）。此前报 INTERNAL_ERROR，调用方分不清
    *  「服务端炸了」和「id 不对」，agent 会拿同一个 id 盲目重试。*/
   REQUEST_NOT_FOUND: "REQUEST_NOT_FOUND",
+
+  // -- 会话域名策略（2 类，@since 4.2.0）--
+  /** 目标 URL/tab/frame 违反当前会话的 allowedDomains/blockedDomains 策略，
+   *  或策略同步失败时的 fail-closed 拒绝。context.extras.reason 区分具体原因。 */
+  DOMAIN_POLICY_BLOCKED: "DOMAIN_POLICY_BLOCKED",
+  /** 当前绑定浏览器/扩展不支持 domain-policy 能力，或 DNR 策略层不可用/未就绪。 */
+  DOMAIN_POLICY_UNAVAILABLE: "DOMAIN_POLICY_UNAVAILABLE",
 } as const;
 
 export type VtxErrorCode = (typeof VtxErrorCode)[keyof typeof VtxErrorCode];

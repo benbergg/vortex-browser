@@ -10,6 +10,8 @@ import type {
   VtxResponse,
   VtxWelcome,
   VtxNotice,
+  VtxPolicyAck,
+  VtxPolicySync,
   WireCompatibility,
   WireRange,
 } from "./protocol.js";
@@ -85,6 +87,36 @@ function isAgentResult(o: FrameObject): o is VtxAgentResult & FrameObject {
   return o.type === "agent-result" && isString(o.id);
 }
 
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(isString);
+}
+
+function isNumberArray(value: unknown): value is number[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "number" && Number.isFinite(item));
+}
+
+function isPolicySync(o: FrameObject): o is VtxPolicySync & FrameObject {
+  return (
+    o.type === "policy-sync" &&
+    isString(o.epoch) &&
+    isNumber(o.revision) &&
+    Array.isArray(o.policies) &&
+    o.policies.every((entry) => {
+      const p = asObject(entry);
+      return !!p &&
+        isString(p.sessionId) &&
+        isString(p.policyId) &&
+        isStringArray(p.allowedDomains) &&
+        isStringArray(p.blockedDomains) &&
+        isNumberArray(p.tabIds);
+    })
+  );
+}
+
+function isPolicyAck(o: FrameObject): o is VtxPolicyAck & FrameObject {
+  return o.type === "policy-ack" && isString(o.epoch) && isNumber(o.revision);
+}
+
 /** legacy 请求必须没有 type，避免把显式 wire-2 帧误判为 wire-1。 */
 export function isLegacyRequest(o: Record<string, unknown>): boolean {
   return o.type === undefined && isString(o.action) && isString(o.id);
@@ -103,7 +135,7 @@ export function classifyFromAgent(raw: unknown): VtxFrameFromAgent | null {
   const o = asObject(raw);
   if (!o) return null;
   if (isHello(o)) return o.role === "browser-agent" ? o : null;
-  if (isHeartbeat(o) || isResponse(o) || isEvent(o) || isAgentResult(o)) return o;
+  if (isHeartbeat(o) || isResponse(o) || isEvent(o) || isAgentResult(o) || isPolicyAck(o)) return o;
   return null;
 }
 

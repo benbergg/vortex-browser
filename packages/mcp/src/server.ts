@@ -486,6 +486,41 @@ export async function handleCallTool(
     };
   }
 
+  // 特殊 tool: vortex_domain_policy（cap:policy，session 级域名策略配置）
+  if (toolDef.action === "__mcp_domain_policy__") {
+    const op = params.op;
+    if (op !== "get" && op !== "set") {
+      return {
+        isError: true,
+        content: [{ type: "text" as const, text: "domain_policy: op must be 'get' or 'set'" }],
+      };
+    }
+    const action = op === "set" ? "domainPolicy.set" : "domainPolicy.get";
+    const requestParams: Record<string, unknown> = op === "set"
+      ? (Object.prototype.hasOwnProperty.call(params, "policy") ? { policy: params.policy } : {})
+      : {};
+    try {
+      const resp = await sendRequest(action, requestParams, PORT, undefined, 5000);
+      if (resp.error) {
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: formatDispatchError(resp.error) }],
+        };
+      }
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify(resp.result ?? null, null, 2) }],
+      };
+    } catch (error: unknown) {
+      return {
+        isError: true,
+        content: [{
+          type: "text" as const,
+          text: formatError(error),
+        }],
+      };
+    }
+  }
+
   // 特殊 tool: vortex_ping（MCP 自身诊断 + 版本指纹，@since 0.4.0）
   if (toolDef.action === "__mcp_ping__") {
     try {

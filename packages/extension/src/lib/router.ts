@@ -13,7 +13,7 @@ import { raceTimeout, TIMED_OUT } from "./race-timeout.js";
 import { ensureSnapshotHydrated } from "./snapshot-store.js";
 import { assertSnapshotRefDocument, hasSnapshotRefArgs, needsSnapshotHydration } from "./snapshot-ref-guard.js";
 
-type Handler = (args: Record<string, unknown>, tabId?: number) => Promise<unknown>;
+type Handler = (args: Record<string, unknown>, tabId?: number, request?: NmRequest) => Promise<unknown>;
 type StrictTabRequest = NmRequest & { strictTab?: boolean };
 
 export { TABLESS_ACTIONS };
@@ -41,8 +41,18 @@ function timeoutPayload(action: string, budgetMs: number, liveness: Liveness) {
   );
 }
 
+export interface ActionRouterOptions {
+  /** Optional domain-policy guard run before the action handler (throws VtxError on denial). */
+  policyGuard?: (request: NmRequest) => Promise<void>;
+}
+
 export class ActionRouter {
   private handlers = new Map<string, Handler>();
+  private readonly policyGuard?: (request: NmRequest) => Promise<void>;
+
+  constructor(options: ActionRouterOptions = {}) {
+    this.policyGuard = options.policyGuard;
+  }
 
   register(action: string, handler: Handler): void {
     this.handlers.set(action, handler);
@@ -83,15 +93,21 @@ export class ActionRouter {
     const budgetMs = innerDeadlineFor(request.tool, request.args?.timeout as number | undefined);
     let stoppedAfterTimeout = false;
     const run = async (): Promise<unknown> => {
+      if (request.policyId && this.policyGuard) {
+        await this.policyGuard(request);
+        if (stoppedAfterTimeout) return TIMED_OUT;
+      }
       // 仅涉及快照的动作需要先等持久化快照 hydrate 并校验文档身份；同样占用本次动作预算。
       // 无快照参数时不进入 await，handler 仍同步进入（事件订阅类 handler 依赖这一点）。
       if (needsSnapshotHydration(request.args)) {
         await ensureSnapshotHydrated();
         if (hasSnapshotRefArgs(request.args)) await assertSnapshotRefDocument(request.args);
+        // Snapshot hydration/probing can overlap a policy or ownership update.
+        if (request.policyId && this.policyGuard) await this.policyGuard(request);
         // 探针/恢复期间已超时：不再进入 handler，避免超时后隐式继续执行动作
         if (stoppedAfterTimeout) return TIMED_OUT;
       }
-      return handler(request.args, request.tabId);
+      return handler(request.args, request.tabId, request);
     };
     try {
       const result = await raceTimeout(run(), budgetMs);
