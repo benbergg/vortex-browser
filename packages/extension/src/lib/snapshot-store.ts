@@ -216,7 +216,7 @@ export function getSnapshotEntry(snapshotId: string): SnapshotEntry | undefined 
 /**
  * 取指定 tab 最近一次(未过期)的 observe 快照。
  * P1-3 marks 截图在未显式传 snapshotId 时,默认叠最近一次 observe 的 ref 编号。
- * Map 保序 → 反向遍历即「最新优先」;顺带跳过已过 TTL 的条目。
+ * 按 capturedAt 取最大,不依赖 Map 插入顺序（hydrate 出来的旧快照可能排在新建快照之后）。
  */
 export function getLatestSnapshotForTab(tabId: number): { snapshotId: string; entry: SnapshotEntry } | undefined {
   const now = Date.now();
