@@ -25,6 +25,10 @@ import { registerDiagnosticsHandlers } from "./handlers/diagnostics.js";
 import { registerQueryHandlers } from "./handlers/query.js";
 import { registerVerifyHandlers } from "./handlers/verify.js";
 import { EventDispatcher, registerEventSources } from "./events/dispatcher.js";
+import { ensureSnapshotHydrated } from "./lib/snapshot-store.js";
+
+// SW 启动即非阻塞恢复持久化快照；首个带快照的请求会再等待同一个 promise
+void ensureSnapshotHydrated();
 
 const router = new ActionRouter();
 const debuggerMgr = new DebuggerManager();

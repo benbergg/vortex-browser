@@ -7,7 +7,7 @@ import { getActiveTabId, buildExecuteTarget, ensureFrameAttached } from "../lib/
 import { getIframeOffset } from "../lib/iframe-offset.js";
 import { resolveTarget } from "../lib/resolve-target.js";
 import { loadPageSideModule } from "../adapter/page-side-loader.js";
-import { getSnapshotEntry, getLatestSnapshotForTab } from "../lib/snapshot-store.js";
+import { ensureSnapshotHydrated, getSnapshotEntry, getLatestSnapshotForTab } from "../lib/snapshot-store.js";
 import { drawMarksOnImage, type MarkRect } from "../lib/mark-overlay.js";
 import { deviceMetricsPlan, getViewportOverride } from "./viewport.js";
 
@@ -185,6 +185,8 @@ async function overlayMarks(
   dataUrl: string,
   snapshotId: string | undefined,
 ): Promise<{ dataUrl?: string; count: number; refs?: number[]; note?: string }> {
+  // 隐式 latest 查询（不传 snapshotId）也要等 SW 启动后的持久化快照恢复
+  await ensureSnapshotHydrated();
   const snap = snapshotId ? getSnapshotEntry(snapshotId) : getLatestSnapshotForTab(tid)?.entry;
   if (!snap) {
     return { count: 0, note: "marks:true 需先 vortex_observe(无可用快照)" };

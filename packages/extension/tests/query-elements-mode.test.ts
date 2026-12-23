@@ -80,6 +80,38 @@ describe("mode=elements 维度自陈", () => {
     expect(result.elements[0].selector).toBe("main > button:nth-of-type(1)");
   });
 
+  it("records the validated documentId on the query snapshot", async () => {
+    executeScript.mockResolvedValueOnce([{ result: {
+      elements: [{ index: 0, tag: "button", selector: "main > button:nth-of-type(1)" }],
+      total: 1,
+      showing: 1,
+      scanned: { elements: 3, shadowRoots: 0, iframes: 0 },
+    }, documentId: "doc-query" }]).mockResolvedValueOnce([{ result: { valid: true }, documentId: "doc-query" }]);
+
+    const res = await router.dispatch(mkReq({ mode: "elements", pattern: "button.save" }));
+    const result = res.result as { snapshotId?: string };
+    const entry = getSnapshotEntry(result.snapshotId!);
+    expect(entry?.documents?.[0]).toBe("doc-query");
+    expect(entry?.elements[0]?.documentId).toBe("doc-query");
+  });
+
+  it("refuses to register refs when the document changed between capture and validation", async () => {
+    executeScript
+      .mockResolvedValueOnce([{ result: {
+        elements: [{ index: 0, tag: "button", selector: "button" }],
+        total: 1,
+        showing: 1,
+        scanned: { elements: 1, shadowRoots: 0, iframes: 0 },
+      }, documentId: "doc-A" }])
+      .mockResolvedValueOnce([{ result: { valid: true }, documentId: "doc-B" }]);
+
+    const res = await router.dispatch(mkReq({ mode: "elements", pattern: "button" }));
+    const result = res.result as { snapshotId?: string; refs?: { available: boolean; reason?: string } };
+    expect(result.snapshotId).toBeUndefined();
+    expect(result.refs?.available).toBe(false);
+    expect(result.refs?.reason).toMatch(/document changed/);
+  });
+
   it("缺少元素级 selector 时自陈 refs 不可用且不登记 snapshot", async () => {
     executeScript.mockResolvedValueOnce([{ result: {
       elements: [{ index: 0, tag: "button" }],

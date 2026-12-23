@@ -1781,6 +1781,7 @@ async function createQuerySnapshot(
   tabId: number,
   frameId: number | undefined,
   pattern: string,
+  captureDocumentId?: string,
 ): Promise<RawProbeResult & { snapshotId?: string }> {
   if (!Array.isArray(body.elements) || body.elements.length === 0) {
     return {
@@ -1818,6 +1819,18 @@ async function createQuerySnapshot(
     };
   }
 
+  const validatedDocumentId = validation[0]?.documentId;
+  // 捕获与校验两次注入必须落在同一文档；否则可能把文档 A 捕获的元素绑到文档 B 的验证结果上
+  if (captureDocumentId !== undefined && validatedDocumentId !== undefined && captureDocumentId !== validatedDocumentId) {
+    return {
+      ...body,
+      refs: {
+        available: false,
+        reason: "query refs were not registered: the document changed between capture and validation",
+      },
+    };
+  }
+  const documentId = captureDocumentId ?? validatedDocumentId;
   gcSnapshots();
   const snapshotId = newSnapshotId();
   const resolvedFrameId = frameId ?? 0;
@@ -1825,10 +1838,12 @@ async function createQuerySnapshot(
     tabId,
     frameId: resolvedFrameId,
     capturedAt: Date.now(),
+    ...(documentId ? { documents: { [resolvedFrameId]: documentId } } : {}),
     elements: elements.map((element, index) => ({
       index: typeof element.index === "number" ? element.index : index,
       selector: element.selector as string,
       frameId: resolvedFrameId,
+      ...(documentId ? { documentId } : {}),
     })),
   });
   return { ...body, snapshotId };
@@ -1992,7 +2007,13 @@ export function registerQueryHandlers(router: ActionRouter, debuggerMgr?: Debugg
           const badFont = els.find((e) => e.font?.evidence === "unavailable");
           if (badFont) dimensions.font = { available: false, reason: badFont.font?.reason ?? "platform fonts unavailable" };
         }
-        const bodyWithSnapshot = await createQuerySnapshot(body as RawProbeResult, tid, frameId, pattern);
+        const bodyWithSnapshot = await createQuerySnapshot(
+          body as RawProbeResult,
+          tid,
+          frameId,
+          pattern,
+          results[0]?.documentId,
+        );
         const { scanned, ...rest } = bodyWithSnapshot as RawProbeResult & { snapshotId?: string };
         return withDiagnosis(
           { ...rest, truncated: raw.total > raw.showing, dimensions },

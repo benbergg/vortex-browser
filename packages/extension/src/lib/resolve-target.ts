@@ -10,6 +10,8 @@ export interface ResolvedTarget {
   /** 使用 snapshot index 时绑定的 tab/frame，优先级高于 args.tabId / args.frameId */
   boundTabId?: number;
   boundFrameId?: number;
+  /** 捕获时目标所属 frame 的 documentId；快照持久化/导航校验用 */
+  boundDocumentId?: string;
   /** stale 选择器自愈用；仅 index 路径且 snapshot 存了 role/name 时有值。@since v0.10 */
   descriptor?: { role?: string; name: string };
   pagination?: { snapshotId: string; nodeIndex: number };
@@ -46,6 +48,9 @@ export function resolveTarget(args: Record<string, unknown>, allowPagination = f
         { snapshotId },
       );
     }
+    if (Date.now() - entry.capturedAt > SNAPSHOT_TTL_MS) {
+      throw vtxError(VtxErrorCode.STALE_SNAPSHOT, `Snapshot ${snapshotId} has expired; re-run observe to refresh refs`, { snapshotId });
+    }
     const hit = entry.elements.find((e) => e.index === index);
     if (!hit) {
       throw vtxError(
@@ -54,7 +59,7 @@ export function resolveTarget(args: Record<string, unknown>, allowPagination = f
         { snapshotId, index },
       );
     }
-    if (entry.pagination && (Date.now() - entry.capturedAt > SNAPSHOT_TTL_MS || !allowPagination || hit.pageNodeIndex === undefined)) {
+    if (entry.pagination && (!allowPagination || hit.pageNodeIndex === undefined)) {
       throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Pagination target cannot be safely resolved for this action", { snapshotId, index });
     }
     // name 非空时才带 descriptor，向后兼容（无 descriptor 的旧 snapshot 保持 undefined）
@@ -62,11 +67,14 @@ export function resolveTarget(args: Record<string, unknown>, allowPagination = f
       hit.name != null && hit.name !== ""
         ? { role: hit.role, name: hit.name }
         : undefined;
+    const boundFrameId = hit.frameId ?? entry.frameId;
+    const boundDocumentId = hit.documentId ?? entry.documents?.[boundFrameId ?? 0];
     return {
       selector: hit.selector,
       boundTabId: entry.tabId,
       // 跨 frame snapshot 时 element.frameId 才是权威；回退到 entry.frameId（兼容旧单 frame snapshot）
-      boundFrameId: hit.frameId ?? entry.frameId,
+      boundFrameId,
+      ...(boundDocumentId ? { boundDocumentId } : {}),
       ...(entry.pagination && hit.pageNodeIndex !== undefined
         ? { pagination: { snapshotId, nodeIndex: hit.pageNodeIndex } }
         : descriptor ? { descriptor } : {}),

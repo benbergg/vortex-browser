@@ -4997,6 +4997,8 @@ export function frameScanTimeout(remainingBudgetMs: number, remainingFrames: num
 interface ScanEntry {
   request?: ScanRequest;
   frameId: number;
+  /** 扫描目标 frame 当时的 documentId；用于快照持久化后的文档身份校验 */
+  documentId?: string;
   url: string;
   parentFrameId: number;
   offset: { x: number; y: number };
@@ -5039,7 +5041,7 @@ async function scanFramesWithBudget(
   const out: ScanEntry[] = [];
   for (let i = 0; i < targets.length; i++) {
     const f = targets[i];
-    const base = { frameId: f.frameId, url: f.url, parentFrameId: f.parentFrameId,
+    const base = { frameId: f.frameId, documentId: f.documentId, url: f.url, parentFrameId: f.parentFrameId,
       request: scanArgs.scanRequests.find((request) => request.frameId === f.frameId && request.documentId === f.documentId) };
     const remaining = SCAN_TOTAL_BUDGET_MS - (Date.now() - budget.startedAt);
     if (remaining <= 0) {
@@ -5802,6 +5804,7 @@ export function registerObserveHandlers(router: ActionRouter, debuggerMgr: Debug
       };
       const elementsOut: Array<CompactElementOut | FullElementOut> = [];
       const elementMap: SnapshotElement[] = [];
+      const documents: Record<number, string> = {};
       let cursor = 0;
       let totalCandidates = 0;
       let anyTruncated = false;
@@ -5853,6 +5856,8 @@ export function registerObserveHandlers(router: ActionRouter, debuggerMgr: Debug
         }
         totalCandidates += s.page.candidateCount;
         anyTruncated = anyTruncated || s.page.truncated;
+        const frameDocumentId = s.documentId ?? s.request?.documentId;
+        if (frameDocumentId) documents[s.frameId] = frameDocumentId;
         // a11y-tree: 该 frame 首元素的全局 index，用于把 frame-local parentIndex 重映射成全局 index。
         const frameBase = cursor;
         for (const e of s.page.elements) {
@@ -5994,6 +5999,7 @@ offScreenActionable: e.offScreenActionable,
             selector: e._sel,
             ...(paginate ? { pageNodeIndex: e.index } : {}),
             frameId: s.frameId,
+            ...(frameDocumentId ? { documentId: frameDocumentId } : {}),
             role: e.role,
             name: e.name,
           });
@@ -6139,7 +6145,9 @@ offScreenActionable: e.offScreenActionable,
         throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Document ownership changed before snapshot publication");
       }
       setSnapshot(snapshotId, { tabId: tid, frameId: isSingleFrame ? framesOut[0].frameId : undefined, capturedAt,
-        ...(paginate ? { pagination: true } : {}), elements: elementMap });
+        ...(paginate ? { pagination: true } : {}),
+        ...(Object.keys(documents).length ? { documents } : {}),
+        elements: elementMap });
       const result = {
         snapshotId,
         version: 2,

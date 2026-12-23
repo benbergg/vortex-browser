@@ -10,6 +10,8 @@ import {
 } from "@vortex-browser/shared";
 import { probeLiveness, type Liveness } from "./liveness-probe.js";
 import { raceTimeout, TIMED_OUT } from "./race-timeout.js";
+import { ensureSnapshotHydrated } from "./snapshot-store.js";
+import { assertSnapshotRefDocument, hasSnapshotRefArgs, needsSnapshotHydration } from "./snapshot-ref-guard.js";
 
 type Handler = (args: Record<string, unknown>, tabId?: number) => Promise<unknown>;
 type StrictTabRequest = NmRequest & { strictTab?: boolean };
@@ -79,9 +81,22 @@ export class ActionRouter {
 
     // 内层预算与调用方 timeout 同源推导，防止砍掉自管超时的 handler（如 js.evaluate）
     const budgetMs = innerDeadlineFor(request.tool, request.args?.timeout as number | undefined);
+    let stoppedAfterTimeout = false;
+    const run = async (): Promise<unknown> => {
+      // 仅涉及快照的动作需要先等持久化快照 hydrate 并校验文档身份；同样占用本次动作预算。
+      // 无快照参数时不进入 await，handler 仍同步进入（事件订阅类 handler 依赖这一点）。
+      if (needsSnapshotHydration(request.args)) {
+        await ensureSnapshotHydrated();
+        if (hasSnapshotRefArgs(request.args)) await assertSnapshotRefDocument(request.args);
+        // 探针/恢复期间已超时：不再进入 handler，避免超时后隐式继续执行动作
+        if (stoppedAfterTimeout) return TIMED_OUT;
+      }
+      return handler(request.args, request.tabId);
+    };
     try {
-      const result = await raceTimeout(handler(request.args, request.tabId), budgetMs);
+      const result = await raceTimeout(run(), budgetMs);
       if (result === TIMED_OUT) {
+        stoppedAfterTimeout = true;
         // 超时后才探活：正常路径零开销
         const liveness = await attributeTimeout(
           request.tabId,
