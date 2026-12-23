@@ -1,0 +1,254 @@
+{
+  "anyOf": [
+    {
+      "$ref": "#/definitions/VtxWelcome"
+    },
+    {
+      "$ref": "#/definitions/VtxNotice"
+    },
+    {
+      "$ref": "#/definitions/VtxAgentCommand"
+    },
+    {
+      "$ref": "#/definitions/VtxRequest"
+    },
+    {
+      "$ref": "#/definitions/VtxPolicySync"
+    }
+  ],
+  "definitions": {
+    "VtxWelcome": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "welcome"
+        },
+        "wireVersion": {
+          "type": "number"
+        },
+        "minWireVersion": {
+          "description": "hub 支持的 wire 版本区间；旧 hub 缺失时客户端回退按 wireVersion 判定。",
+          "type": "number"
+        },
+        "maxWireVersion": {
+          "type": "number"
+        },
+        "hubVersion": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "browserId": {
+          "type": "string"
+        },
+        "assignedBrowserId": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "assignedBrowserLabel": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "strictTab": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "hubVersion",
+        "type",
+        "wireVersion"
+      ]
+    },
+    "VtxNotice": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "notice"
+        },
+        "notice": {
+          "enum": [
+            "browser-assigned",
+            "browser-lost",
+            "browser-restored",
+            "hub-shutdown",
+            "session-replaced",
+            "tab-adopted"
+          ],
+          "type": "string"
+        },
+        "browserId": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "browserLabel": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "tabId": {
+          "type": "number"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "notice",
+        "type"
+      ]
+    },
+    "VtxAgentCommand": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "agent-command"
+        },
+        "id": {
+          "type": "string"
+        },
+        "command": {
+          "enum": [
+            "ext-dist-info",
+            "relaunch-trusted",
+            "reload-extension",
+            "trusted-mode"
+          ],
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "id",
+        "type"
+      ]
+    },
+    "VtxRequest": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request",
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/Record%3Cstring%2Cunknown%3E"
+        },
+        "id": {
+          "type": "string"
+        },
+        "tabId": {
+          "type": "number"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "policyId": {
+          "description": "该请求所属会话当前激活的域名策略 id；无策略/旧端缺失。",
+          "type": "string"
+        },
+        "browserId": {
+          "type": "string"
+        },
+        "tabIdBackfilled": {
+          "type": "boolean"
+        },
+        "strictTab": {
+          "type": "boolean"
+        },
+        "timeoutMs": {
+          "description": "hub pending 的 deadline(ms)。缺省时 hub 用自身默认，见 timeout.ts 的阶梯",
+          "type": "number"
+        }
+      },
+      "required": [
+        "action",
+        "id"
+      ]
+    },
+    "Record<string,unknown>": {
+      "type": "object"
+    },
+    "VtxPolicySync": {
+      "description": "Hub→browser-agent：全量重推当前活跃策略与受管 tabIds。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "policy-sync"
+        },
+        "epoch": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "number"
+        },
+        "policies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/VtxPolicyEntry"
+          }
+        }
+      },
+      "required": [
+        "epoch",
+        "policies",
+        "revision",
+        "type"
+      ]
+    },
+    "VtxPolicyEntry": {
+      "description": "单个会话在一台浏览器上的域名策略快照。",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "policyId": {
+          "type": "string"
+        },
+        "allowedDomains": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "blockedDomains": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tabIds": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        }
+      },
+      "required": [
+        "allowedDomains",
+        "blockedDomains",
+        "policyId",
+        "sessionId",
+        "tabIds"
+      ]
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

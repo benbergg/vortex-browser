@@ -5,9 +5,11 @@
 import { createServer, type IncomingMessage, type RequestListener, type Server } from "node:http";
 import { readFileSync } from "node:fs";
 import WebSocket, { WebSocketServer } from "ws";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { VTX_WIRE_VERSION } from "@vortex-browser/shared";
 import { sendRequest, subscribe } from "../src/client.js";
+import { errorConformanceCases } from "../../shared/tests/conformance/error-cases.js";
+import { timeoutConformanceCases } from "../../shared/tests/conformance/timeout-cases.js";
 
 let httpServer: Server | undefined;
 
@@ -47,6 +49,33 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 }
 
 describe("sendRequest", () => {
+  it.each(timeoutConformanceCases)("uses the shared timeout ladder for $action", async ({ action, params, cliTransportMs }) => {
+    const baseUrl = await startHttpServer((_request, response) => {
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ ok: true }));
+    });
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      await sendRequest(action, params, { port: 0, baseUrl });
+      expect(timeout).toHaveBeenCalledWith(cliTransportMs);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it.each(errorConformanceCases)("renders the shared $name error payload", async ({ error }) => {
+    const baseUrl = await startHttpServer((_request, response) => {
+      response.statusCode = 400;
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ error }));
+    });
+    const thrown = await sendRequest("dom.click", {}, { port: 0, baseUrl }).catch((value: unknown) => value);
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toContain(error.code);
+    expect((thrown as Error).message).toContain(error.message);
+    expect((thrown as Error).message).toContain(error.hint);
+  });
+
   it("rejects an action without a usable namespace separator before fetching", async () => {
     await expect(
       sendRequest("tablist", {}, { port: 0, baseUrl: "not-a-url" }),

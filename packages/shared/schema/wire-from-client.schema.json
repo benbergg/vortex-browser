@@ -1,0 +1,159 @@
+{
+  "anyOf": [
+    {
+      "$ref": "#/definitions/VtxHello"
+    },
+    {
+      "$ref": "#/definitions/VtxHeartbeat"
+    },
+    {
+      "$ref": "#/definitions/VtxRequest"
+    }
+  ],
+  "definitions": {
+    "VtxHello": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "hello"
+        },
+        "wireVersion": {
+          "type": "number"
+        },
+        "role": {
+          "$ref": "#/definitions/VtxPeerRole"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "browserId": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "peerVersion": {
+          "type": "string"
+        },
+        "extensionVersion": {
+          "type": "string"
+        },
+        "extensionWireVersion": {
+          "description": "browser-agent：扩展 NmHello 报告的 wireVersion；缺失表示旧扩展（unknown）。",
+          "type": "number"
+        },
+        "serverWireVersion": {
+          "description": "browser-agent：连接扩展的 server 进程 wireVersion。",
+          "type": "number"
+        },
+        "buildStamp": {
+          "type": "string"
+        },
+        "extDist": {
+          "type": "string"
+        },
+        "repoRoot": {
+          "type": "string"
+        },
+        "preferBrowserId": {
+          "type": "string"
+        },
+        "preferBrowser": {
+          "description": "浏览器偏好，可填 browserId 或可读的浏览器名（如 chrome / edge）",
+          "type": "string"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "role",
+        "type",
+        "wireVersion"
+      ]
+    },
+    "VtxPeerRole": {
+      "enum": [
+        "browser-agent",
+        "cli",
+        "mcp"
+      ],
+      "type": "string"
+    },
+    "VtxHeartbeat": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "heartbeat"
+        },
+        "timestamp": {
+          "type": "number"
+        },
+        "nmConnected": {
+          "type": "boolean"
+        },
+        "tabCount": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "timestamp",
+        "type"
+      ]
+    },
+    "VtxRequest": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request",
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/Record%3Cstring%2Cunknown%3E"
+        },
+        "id": {
+          "type": "string"
+        },
+        "tabId": {
+          "type": "number"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "policyId": {
+          "description": "该请求所属会话当前激活的域名策略 id；无策略/旧端缺失。",
+          "type": "string"
+        },
+        "browserId": {
+          "type": "string"
+        },
+        "tabIdBackfilled": {
+          "type": "boolean"
+        },
+        "strictTab": {
+          "type": "boolean"
+        },
+        "timeoutMs": {
+          "description": "hub pending 的 deadline(ms)。缺省时 hub 用自身默认，见 timeout.ts 的阶梯",
+          "type": "number"
+        }
+      },
+      "required": [
+        "action",
+        "id"
+      ]
+    },
+    "Record<string,unknown>": {
+      "type": "object"
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

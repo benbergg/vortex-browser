@@ -1,0 +1,343 @@
+{
+  "anyOf": [
+    {
+      "$ref": "#/definitions/VtxHello"
+    },
+    {
+      "$ref": "#/definitions/VtxHeartbeat"
+    },
+    {
+      "$ref": "#/definitions/VtxAgentResult"
+    },
+    {
+      "$ref": "#/definitions/VtxResponse"
+    },
+    {
+      "$ref": "#/definitions/VtxEvent"
+    },
+    {
+      "$ref": "#/definitions/VtxPolicyAck"
+    }
+  ],
+  "definitions": {
+    "VtxHello": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "hello"
+        },
+        "wireVersion": {
+          "type": "number"
+        },
+        "role": {
+          "$ref": "#/definitions/VtxPeerRole"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "browserId": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "peerVersion": {
+          "type": "string"
+        },
+        "extensionVersion": {
+          "type": "string"
+        },
+        "extensionWireVersion": {
+          "description": "browser-agent：扩展 NmHello 报告的 wireVersion；缺失表示旧扩展（unknown）。",
+          "type": "number"
+        },
+        "serverWireVersion": {
+          "description": "browser-agent：连接扩展的 server 进程 wireVersion。",
+          "type": "number"
+        },
+        "buildStamp": {
+          "type": "string"
+        },
+        "extDist": {
+          "type": "string"
+        },
+        "repoRoot": {
+          "type": "string"
+        },
+        "preferBrowserId": {
+          "type": "string"
+        },
+        "preferBrowser": {
+          "description": "浏览器偏好，可填 browserId 或可读的浏览器名（如 chrome / edge）",
+          "type": "string"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "role",
+        "type",
+        "wireVersion"
+      ]
+    },
+    "VtxPeerRole": {
+      "enum": [
+        "browser-agent",
+        "cli",
+        "mcp"
+      ],
+      "type": "string"
+    },
+    "VtxHeartbeat": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "heartbeat"
+        },
+        "timestamp": {
+          "type": "number"
+        },
+        "nmConnected": {
+          "type": "boolean"
+        },
+        "tabCount": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "timestamp",
+        "type"
+      ]
+    },
+    "VtxAgentResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "agent-result"
+        },
+        "id": {
+          "type": "string"
+        },
+        "result": {},
+        "error": {
+          "$ref": "#/definitions/VtxErrorPayload"
+        }
+      },
+      "required": [
+        "id",
+        "type"
+      ]
+    },
+    "VtxErrorPayload": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/definitions/VtxErrorCode"
+        },
+        "message": {
+          "type": "string"
+        },
+        "hint": {
+          "type": "string"
+        },
+        "recoverable": {
+          "type": "boolean"
+        },
+        "context": {
+          "$ref": "#/definitions/VtxErrorContext"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "VtxErrorCode": {
+      "enum": [
+        "A11Y_UNAVAILABLE",
+        "ACTION_FAILED_ALL_PATHS",
+        "AMBIGUOUS_DESCRIPTOR",
+        "CDP_NOT_ATTACHED",
+        "CLOSED_SHADOW_DOM",
+        "COMMIT_FAILED",
+        "CROSS_ORIGIN_IFRAME",
+        "CSP_BLOCKED",
+        "DIALOG_BLOCKING",
+        "DISABLED",
+        "DOMAIN_POLICY_BLOCKED",
+        "DOMAIN_POLICY_UNAVAILABLE",
+        "DRAG_REQUIRES_CDP",
+        "ELEMENT_DETACHED",
+        "ELEMENT_DISABLED",
+        "ELEMENT_NOT_FOUND",
+        "ELEMENT_OCCLUDED",
+        "ELEMENT_OFFSCREEN",
+        "EXTENSION_NOT_CONNECTED",
+        "IFRAME_NOT_READY",
+        "INTERNAL_ERROR",
+        "INVALID_INDEX",
+        "INVALID_PARAMS",
+        "INVALID_SELECTOR",
+        "INVALID_TARGET",
+        "JS_EXECUTION_ERROR",
+        "NATIVE_MESSAGING_ERROR",
+        "NAVIGATION_FAILED",
+        "NAVIGATION_IN_PROGRESS",
+        "NOT_ATTACHED",
+        "NOT_EDITABLE",
+        "NOT_STABLE",
+        "NOT_VISIBLE",
+        "NO_EFFECT",
+        "NO_MATCHING_OPTION",
+        "OBSCURED",
+        "OPEN_SHADOW_DOM",
+        "PAGE_NOT_READY",
+        "PERMISSION_DENIED",
+        "REF_NOT_FOUND",
+        "REQUEST_NOT_FOUND",
+        "SELECTOR_AMBIGUOUS",
+        "SNAPSHOT_EXPIRED",
+        "STALE_REF",
+        "STALE_SNAPSHOT",
+        "TAB_CLOSED",
+        "TAB_NOT_FOUND",
+        "TIMEOUT",
+        "UNKNOWN_ACTION",
+        "UNSUPPORTED_ACTION",
+        "UNSUPPORTED_TARGET",
+        "WIRE_VERSION_INCOMPATIBLE"
+      ],
+      "type": "string"
+    },
+    "VtxErrorContext": {
+      "type": "object",
+      "properties": {
+        "selector": {
+          "type": "string"
+        },
+        "index": {
+          "type": "number"
+        },
+        "snapshotId": {
+          "type": "string"
+        },
+        "tabId": {
+          "type": "number"
+        },
+        "frameId": {
+          "type": "number"
+        },
+        "extras": {
+          "description": "兜底字段：存放 handler 场景特有的结构化信息（如遮挡元素 tag、目标 URL、action 名等）",
+          "$ref": "#/definitions/Record%3Cstring%2Cunknown%3E"
+        }
+      }
+    },
+    "Record<string,unknown>": {
+      "type": "object"
+    },
+    "VtxResponse": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "response",
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "result": {},
+        "error": {
+          "$ref": "#/definitions/VtxErrorPayload"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "browserId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "id"
+      ]
+    },
+    "VtxEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "event",
+          "type": "string"
+        },
+        "event": {
+          "type": "string"
+        },
+        "data": {},
+        "tabId": {
+          "type": "number"
+        },
+        "frameId": {
+          "type": "number"
+        },
+        "level": {
+          "description": "事件系统：vortex 从\"被动响应请求\"升格为\"主动推送事件\"。\n\n- urgent：默认推送（用户介入 / 阻塞性事件）\n- notice：订阅后推送\n- info：debug/观察用，需显式订阅",
+          "enum": [
+            "info",
+            "notice",
+            "urgent"
+          ],
+          "type": "string"
+        },
+        "timestamp": {
+          "type": "number"
+        },
+        "browserId": {
+          "type": "string"
+        },
+        "unowned": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "event",
+        "timestamp"
+      ]
+    },
+    "VtxPolicyAck": {
+      "description": "browser-agent→Hub：扩展应用 DNR 与映射后的确认（带失败原因）。",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "policy-ack"
+        },
+        "epoch": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "number"
+        },
+        "error": {
+          "$ref": "#/definitions/VtxErrorPayload"
+        }
+      },
+      "required": [
+        "epoch",
+        "revision",
+        "type"
+      ]
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

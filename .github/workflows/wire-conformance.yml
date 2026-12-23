@@ -1,0 +1,27 @@
+name: wire-conformance
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @vortex-browser/shared schema:check
+      - run: pnpm --filter @vortex-browser/shared build
+      - run: pnpm --filter @vortex-browser/hub build
+      - run: pnpm --filter @vortex-browser/shared exec vitest run tests/wire-schema.test.ts --maxWorkers=2 --minWorkers=1
+      - run: pnpm --filter @vortex-browser/mcp exec vitest run tests/sequence-conformance.test.ts tests/client-hello-handshake.test.ts tests/query-ref-crosslayer.test.ts tests/wire-timeout-per-action.test.ts --maxWorkers=2 --minWorkers=1
+      - run: pnpm --filter @vortex-browser/cli exec vitest run tests/sequence-conformance.test.ts tests/client.test.ts tests/cli-ref-workflow.test.ts --maxWorkers=2 --minWorkers=1

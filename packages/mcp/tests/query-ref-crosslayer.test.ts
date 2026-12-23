@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createHash } from "node:crypto";
+import { refConformanceCases, refConformanceSnapshot } from "../../shared/tests/conformance/ref-cases.js";
 
 // 跨层接线锁(评审 Task 1 H-1)。
 // 两侧纯函数测试全绿,也证明不了 helper 挂在 handleCallTool 这条活路径上。
@@ -26,6 +27,21 @@ async function observeThenQuery(queryArgs: Record<string, unknown>) {
   const res = await handleCallTool({ params: { name: "vortex_query", arguments: queryArgs } });
   return { res, sendRequest };
 }
+
+describe("MCP ref host conformance", () => {
+  it.each(refConformanceCases)("resolves $ref against the observed snapshot", async ({ ref, expected }) => {
+    const { sendRequest } = await import("../src/client.js");
+    vi.mocked(sendRequest).mockReset();
+    vi.mocked(sendRequest).mockResolvedValueOnce({ result: refConformanceSnapshot } as never);
+    vi.mocked(sendRequest).mockResolvedValueOnce({ result: { success: true } } as never);
+    const { handleCallTool } = await import("../src/server.js");
+    await handleCallTool({ params: { name: "vortex_observe", arguments: { scope: "viewport" } } });
+    const result = await handleCallTool({ params: { name: "vortex_act", arguments: { action: "click", target: ref } } });
+    expect(result.isError).not.toBe(true);
+    expect(vi.mocked(sendRequest).mock.calls[1][0]).toBe("dom.click");
+    expect(vi.mocked(sendRequest).mock.calls[1][1]).toMatchObject(expected);
+  });
+});
 
 describe("vortex_query @ref 跨层接线", () => {
   beforeEach(async () => {

@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import { WebSocketServer, type WebSocket as WS } from "ws";
 import type { AddressInfo } from "node:net";
 import { ACTION_BUDGET_MS, hubDeadlineFor } from "@vortex-browser/shared";
+import { timeoutConformanceCases } from "../../shared/tests/conformance/timeout-cases.js";
 
 /**
  * Description: 调用方省略 hubTimeoutMs 时，线上帧的 timeoutMs 必须按 action 预算推导。
@@ -56,6 +57,15 @@ const requestFrame = (frames: Record<string, unknown>[]) =>
 afterEach(async () => {
   await harness?.close();
   harness = null;
+});
+
+describe("MCP timeout host conformance", () => {
+  it.each(timeoutConformanceCases)("sends the shared hub deadline for $action", async ({ action, params, hubMs }) => {
+    harness = await startFakeHub();
+    const { sendRequest } = await loadClient();
+    await sendRequest(action, params, harness.port);
+    expect(requestFrame(harness.frames).timeoutMs).toBe(hubMs);
+  });
 });
 
 describe("省略 hubTimeoutMs 时线上帧按 action 预算推导", () => {

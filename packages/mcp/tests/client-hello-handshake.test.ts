@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { WebSocketServer, type WebSocket as WS } from "ws";
 import type { AddressInfo } from "node:net";
+import { errorConformanceCases } from "../../shared/tests/conformance/error-cases.js";
 
 /**
  * 真 import client.ts + 真 WS 对端。
@@ -19,6 +20,7 @@ let harness: Harness | null = null;
 async function startFakeHub(opts: {
   sendWelcome?: boolean;
   welcome?: (hello: Record<string, unknown>) => Record<string, unknown>;
+  response?: (request: Record<string, unknown>) => Record<string, unknown>;
 } = {}): Promise<Harness> {
   const sendWelcome = opts.sendWelcome ?? true;
   const wss = new WebSocketServer({ port: 0, path: "/ws" });
@@ -39,7 +41,7 @@ async function startFakeHub(opts: {
         return;
       }
       // 非 hello 帧一律当请求应答，让 client 的调用能 resolve
-      ws.send(JSON.stringify({ id: msg.id, success: true, data: { ok: true } }));
+      ws.send(JSON.stringify(opts.response?.(msg) ?? { id: msg.id, success: true, data: { ok: true } }));
     });
   });
 
@@ -67,6 +69,13 @@ afterEach(async () => {
 });
 
 describe("MCP client ↔ hub 握手", () => {
+  it.each(errorConformanceCases)("preserves the shared $name error payload", async ({ error }) => {
+    harness = await startFakeHub({ response: (request) => ({ type: "response", id: request.id, action: request.action, error }) });
+    const { sendRequest } = await loadClient();
+    const response = await sendRequest("dom.click", {}, harness.port);
+    expect(response.error).toEqual(error);
+  });
+
   it("第一帧必须是 hello,而不是请求", async () => {
     harness = await startFakeHub();
     const { sendRequest } = await loadClient();

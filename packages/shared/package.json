@@ -5,16 +5,21 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "files": [
-    "dist"
+    "dist",
+    "schema"
   ],
   "scripts": {
     "build": "tsc",
     "dev": "tsc --watch",
     "clean": "rm -rf dist",
+    "schema:generate": "node scripts/wire-schema.mjs",
+    "schema:check": "node scripts/wire-schema.mjs --check",
     "test": "vitest run"
   },
   "devDependencies": {
+    "ajv": "8.18.0",
     "typescript": "^5.7.0",
+    "typescript-json-schema": "0.68.0",
     "vitest": "^2.1.0"
   },
   "license": "MIT",

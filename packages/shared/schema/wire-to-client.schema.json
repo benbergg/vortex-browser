@@ -1,0 +1,288 @@
+{
+  "anyOf": [
+    {
+      "$ref": "#/definitions/VtxWelcome"
+    },
+    {
+      "$ref": "#/definitions/VtxNotice"
+    },
+    {
+      "$ref": "#/definitions/VtxResponse"
+    },
+    {
+      "$ref": "#/definitions/VtxEvent"
+    }
+  ],
+  "definitions": {
+    "VtxWelcome": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "welcome"
+        },
+        "wireVersion": {
+          "type": "number"
+        },
+        "minWireVersion": {
+          "description": "hub 支持的 wire 版本区间；旧 hub 缺失时客户端回退按 wireVersion 判定。",
+          "type": "number"
+        },
+        "maxWireVersion": {
+          "type": "number"
+        },
+        "hubVersion": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "browserId": {
+          "type": "string"
+        },
+        "assignedBrowserId": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "assignedBrowserLabel": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "strictTab": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "hubVersion",
+        "type",
+        "wireVersion"
+      ]
+    },
+    "VtxNotice": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "notice"
+        },
+        "notice": {
+          "enum": [
+            "browser-assigned",
+            "browser-lost",
+            "browser-restored",
+            "hub-shutdown",
+            "session-replaced",
+            "tab-adopted"
+          ],
+          "type": "string"
+        },
+        "browserId": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "browserLabel": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "tabId": {
+          "type": "number"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "notice",
+        "type"
+      ]
+    },
+    "VtxResponse": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "response",
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "result": {},
+        "error": {
+          "$ref": "#/definitions/VtxErrorPayload"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "browserId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "id"
+      ]
+    },
+    "VtxErrorPayload": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/definitions/VtxErrorCode"
+        },
+        "message": {
+          "type": "string"
+        },
+        "hint": {
+          "type": "string"
+        },
+        "recoverable": {
+          "type": "boolean"
+        },
+        "context": {
+          "$ref": "#/definitions/VtxErrorContext"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "VtxErrorCode": {
+      "enum": [
+        "A11Y_UNAVAILABLE",
+        "ACTION_FAILED_ALL_PATHS",
+        "AMBIGUOUS_DESCRIPTOR",
+        "CDP_NOT_ATTACHED",
+        "CLOSED_SHADOW_DOM",
+        "COMMIT_FAILED",
+        "CROSS_ORIGIN_IFRAME",
+        "CSP_BLOCKED",
+        "DIALOG_BLOCKING",
+        "DISABLED",
+        "DOMAIN_POLICY_BLOCKED",
+        "DOMAIN_POLICY_UNAVAILABLE",
+        "DRAG_REQUIRES_CDP",
+        "ELEMENT_DETACHED",
+        "ELEMENT_DISABLED",
+        "ELEMENT_NOT_FOUND",
+        "ELEMENT_OCCLUDED",
+        "ELEMENT_OFFSCREEN",
+        "EXTENSION_NOT_CONNECTED",
+        "IFRAME_NOT_READY",
+        "INTERNAL_ERROR",
+        "INVALID_INDEX",
+        "INVALID_PARAMS",
+        "INVALID_SELECTOR",
+        "INVALID_TARGET",
+        "JS_EXECUTION_ERROR",
+        "NATIVE_MESSAGING_ERROR",
+        "NAVIGATION_FAILED",
+        "NAVIGATION_IN_PROGRESS",
+        "NOT_ATTACHED",
+        "NOT_EDITABLE",
+        "NOT_STABLE",
+        "NOT_VISIBLE",
+        "NO_EFFECT",
+        "NO_MATCHING_OPTION",
+        "OBSCURED",
+        "OPEN_SHADOW_DOM",
+        "PAGE_NOT_READY",
+        "PERMISSION_DENIED",
+        "REF_NOT_FOUND",
+        "REQUEST_NOT_FOUND",
+        "SELECTOR_AMBIGUOUS",
+        "SNAPSHOT_EXPIRED",
+        "STALE_REF",
+        "STALE_SNAPSHOT",
+        "TAB_CLOSED",
+        "TAB_NOT_FOUND",
+        "TIMEOUT",
+        "UNKNOWN_ACTION",
+        "UNSUPPORTED_ACTION",
+        "UNSUPPORTED_TARGET",
+        "WIRE_VERSION_INCOMPATIBLE"
+      ],
+      "type": "string"
+    },
+    "VtxErrorContext": {
+      "type": "object",
+      "properties": {
+        "selector": {
+          "type": "string"
+        },
+        "index": {
+          "type": "number"
+        },
+        "snapshotId": {
+          "type": "string"
+        },
+        "tabId": {
+          "type": "number"
+        },
+        "frameId": {
+          "type": "number"
+        },
+        "extras": {
+          "description": "兜底字段：存放 handler 场景特有的结构化信息（如遮挡元素 tag、目标 URL、action 名等）",
+          "$ref": "#/definitions/Record%3Cstring%2Cunknown%3E"
+        }
+      }
+    },
+    "Record<string,unknown>": {
+      "type": "object"
+    },
+    "VtxEvent": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "event",
+          "type": "string"
+        },
+        "event": {
+          "type": "string"
+        },
+        "data": {},
+        "tabId": {
+          "type": "number"
+        },
+        "frameId": {
+          "type": "number"
+        },
+        "level": {
+          "description": "事件系统：vortex 从\"被动响应请求\"升格为\"主动推送事件\"。\n\n- urgent：默认推送（用户介入 / 阻塞性事件）\n- notice：订阅后推送\n- info：debug/观察用，需显式订阅",
+          "enum": [
+            "info",
+            "notice",
+            "urgent"
+          ],
+          "type": "string"
+        },
+        "timestamp": {
+          "type": "number"
+        },
+        "browserId": {
+          "type": "string"
+        },
+        "unowned": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "event",
+        "timestamp"
+      ]
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

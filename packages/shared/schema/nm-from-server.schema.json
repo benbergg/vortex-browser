@@ -1,0 +1,153 @@
+{
+  "anyOf": [
+    {
+      "$ref": "#/definitions/NmRequest"
+    },
+    {
+      "$ref": "#/definitions/NmPing"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "control"
+        },
+        "action": {
+          "type": "string",
+          "const": "reload-extension"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "type"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "control"
+        },
+        "action": {
+          "type": "string",
+          "const": "policy-sync"
+        },
+        "epoch": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "number"
+        },
+        "policies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/VtxPolicyEntry"
+          }
+        }
+      },
+      "required": [
+        "action",
+        "epoch",
+        "policies",
+        "revision",
+        "type"
+      ]
+    }
+  ],
+  "definitions": {
+    "NmRequest": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "tool_request"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "args": {
+          "$ref": "#/definitions/Record%3Cstring%2Cunknown%3E"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "tabId": {
+          "type": "number"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "policyId": {
+          "type": "string"
+        },
+        "strictTab": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "args",
+        "requestId",
+        "tool",
+        "type"
+      ]
+    },
+    "Record<string,unknown>": {
+      "type": "object"
+    },
+    "NmPing": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "ping"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    "VtxPolicyEntry": {
+      "description": "单个会话在一台浏览器上的域名策略快照。",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "policyId": {
+          "type": "string"
+        },
+        "allowedDomains": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "blockedDomains": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tabIds": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        }
+      },
+      "required": [
+        "allowedDomains",
+        "blockedDomains",
+        "policyId",
+        "sessionId",
+        "tabIds"
+      ]
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

@@ -20,6 +20,7 @@ vi.mock("../src/client.js", async (importOriginal) => {
 import { formatCliError } from "../src/client.js";
 import { createProgram } from "../src/index.js";
 import { installFakeHub, type FakeHub } from "./helpers/fake-hub.js";
+import { refConformanceCases, refConformanceSnapshot } from "../../shared/tests/conformance/ref-cases.js";
 
 const OBSERVE_RESULT = {
   snapshotId: "snap_abc123",
@@ -92,6 +93,17 @@ function registeredRefs(): string[] {
       return Object.keys(context.refs ?? {});
     });
 }
+
+describe("CLI ref host conformance", () => {
+  it.each(refConformanceCases)("resolves $ref against the observed snapshot", async ({ ref, expected }) => {
+    hub.ok(refConformanceSnapshot);
+    await run(["observe", "--json"]);
+    hub.ok({ success: true });
+    await run(["act", "--action", "click", "--target", ref]);
+    expect(hub.actionCalls()[1][0]).toBe("dom.click");
+    expect(hub.actionCalls()[1][1]).toMatchObject(expected);
+  });
+});
 
 describe("vortex observe 的 ref 提取", () => {
   it("forwards pagination and prints the continuation cursor", async () => {
