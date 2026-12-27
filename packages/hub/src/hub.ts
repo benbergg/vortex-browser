@@ -142,7 +142,7 @@ export async function createHub(options: HubOptions = {}): Promise<HubHandle> {
       name,
       { browserPref: browserPref ?? null },
     ),
-    submitRequest: (sessionId, request: VtxRequest) => router.handleRequest(sessionId, request),
+    submitRequest: (sessionId, request: VtxRequest) => router.handleRequest(sessionId, request, null),
     hasPending: (sessionId) => router.hasPendingForSession(sessionId),
     onVirtualSessionRemoved: (session) => router.cleanupSession(session),
     virtualSessionIdleMs: options.virtualSessionIdleMs,

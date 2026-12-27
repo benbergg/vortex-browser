@@ -45,6 +45,12 @@ export function buildHello(sessionId: string): Record<string, unknown> {
   };
 }
 
+export class RequestOutcomeUnknownError extends Error {
+  constructor(reason: string) {
+    super(`${reason}。操作结果未知，未自动重发。请先确认原浏览器和标签，核对页面状态或提交记录，确认未生效后再操作。`);
+  }
+}
+
 class VortexClient {
   private ws: WebSocket | null = null;
   private connecting: Promise<void> | null = null;
@@ -153,7 +159,7 @@ class VortexClient {
         // reject all pending
         for (const [, p] of this.pending) {
           clearTimeout(p.timer);
-          p.reject(new Error("Connection closed before response"));
+          p.reject(new RequestOutcomeUnknownError("Connection closed before response"));
         }
         this.pending.clear();
         // F5: 曾经成功连接过，则把意外断开作为 EXTENSION_DISCONNECTED 事件
@@ -173,29 +179,30 @@ class VortexClient {
   }
 
   private async requestOnce(
+    ws: WebSocket,
     action: string,
     params: Record<string, unknown>,
     tabId: number | undefined,
     hubTimeoutMs: number,
     signal?: InstanceType<typeof AbortController>["signal"],
     batchId?: string,
-    onlyConnected = false,
   ): Promise<VtxResponse> {
-    if (onlyConnected) {
-      if (this.ws?.readyState !== WebSocket.OPEN) throw new Error("Connection closed before batch cleanup");
-    } else {
-      await this.ensureConnected();
-    }
     signal?.throwIfAborted();
     const id = `mcp-${++this.requestCounter}-${Date.now()}`;
     // 传输超时比 hub 多一档，让 hub 的 TIMEOUT（带 action 与 hint）先到达调用方，
     // 而不是双方同 deadline 竞 race 后返回本地的 "no response"。
     const transportMs = transportTimeoutFor(hubTimeoutMs);
+    const req: VtxRequest = {
+      type: "request", action, params, id, sessionId: this.sessionId, timeoutMs: hubTimeoutMs,
+      ...(tabId != null ? { tabId } : {}),
+      ...(batchId !== undefined ? { batchId } : {}),
+    };
+    const payload = JSON.stringify(req);
     let abort: (() => void) | undefined;
     const result = new Promise<VtxResponse>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`Timeout: no response for ${action} after ${transportMs}ms`));
+        reject(new RequestOutcomeUnknownError(`Timeout: no response for ${action} after ${transportMs}ms`));
       }, transportMs);
 
       this.pending.set(id, { resolve, reject, timer });
@@ -205,30 +212,26 @@ class VortexClient {
           if (!pending) return;
           this.pending.delete(id);
           clearTimeout(pending.timer);
-          reject(signal.reason instanceof Error ? signal.reason : new Error("Request aborted"));
+          reject(signal.reason);
         };
         signal.addEventListener("abort", abort, { once: true });
         if (signal.aborted) { abort(); return; }
       }
 
-      const req: VtxRequest = {
-        type: "request",
-        action,
-        params,
-        id,
-        sessionId: this.sessionId,
-        timeoutMs: hubTimeoutMs,
-        ...(tabId != null ? { tabId } : {}),
-        ...(batchId !== undefined ? { batchId } : {}),
-      };
-      this.ws!.send(JSON.stringify(req));
+      try {
+        ws.send(payload);
+      } catch {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        reject(new RequestOutcomeUnknownError("WebSocket send failed"));
+      }
     });
     try { return await result; }
     finally { if (abort) signal?.removeEventListener("abort", abort); }
   }
 
   /**
-   * 发送请求（含瞬态错误自动重试 1 次）。
+   * 仅在业务请求发送前重试连接。
    * @param hubTimeoutMs hub pending 的 deadline；省略时按 action 预算推导，
    *   本地传输超时再由它加一档推出
    */
@@ -244,19 +247,22 @@ class VortexClient {
   ): Promise<VtxResponse> {
     // 缺省不能是扁平常量:内层预算 >30s 的 action 会让 hub 先 fire,归因就丢了
     const hubMs = hubTimeoutMs ?? hubDeadlineFor(action, params.timeout as number | undefined);
-    let lastErr: unknown;
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    for (let attempt = 0; ; attempt++) {
+      signal?.throwIfAborted();
       try {
-        signal?.throwIfAborted();
-        return await this.requestOnce(action, params, tabId, hubMs, signal, batchId, onlyConnected);
+        if (!onlyConnected) await this.ensureConnected();
+        if (this.ws?.readyState !== WebSocket.OPEN) throw new Error("Connection closed before send");
+        break;
       } catch (err) {
-        lastErr = err;
-        if (signal?.aborted || attempt === maxRetries || !isTransient(err)) throw err;
-        // 指数退避：500ms, 1000ms, ...
+        signal?.throwIfAborted();
+        if (!isTransient(err)) throw err;
+        if (signal || onlyConnected || attempt >= maxRetries) {
+          throw new Error(`请求未发出：${err instanceof Error ? err.message : String(err)}`);
+        }
         await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
       }
     }
-    throw lastErr;
+    return this.requestOnce(this.ws, action, params, tabId, hubMs, signal, batchId);
   }
 }
 

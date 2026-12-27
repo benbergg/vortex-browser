@@ -182,6 +182,11 @@ describe("hub health and shutdown", () => {
     expect(onShutdownComplete).toHaveBeenCalledTimes(1);
   });
 
+  function isSlowRequest(message: unknown): message is { id: string } {
+    const frame = message as { type?: string; sessionId?: string; action?: string };
+    return frame.type === 'request' && frame.sessionId === 'session-a' && frame.action === 'slow.action';
+  }
+
   it("drains a response before closing the connected peers", async () => {
     let resolveAgent: ((response: { action: string; id: string; result: unknown }) => void) | undefined;
     const agentResponse = new Promise<{ action: string; id: string; result: unknown }>((resolve) => {
@@ -195,17 +200,13 @@ describe("hub health and shutdown", () => {
     clients.push(await connectClient(started.port, { sessionId: "session-a" }));
 
     const request = clients[0].request({ action: "slow.action", id: "drain-1", tabId: 1 });
-    await agents[0].waitFor((message): message is { type: "request"; id: string } =>
-      typeof message === "object" && message !== null &&
-      (message as { type?: unknown }).type === "request" &&
-      (message as { id?: unknown }).id === "session-a#1",
-    );
+    const sent = await agents[0].waitFor(isSlowRequest);
     expect(started.hub.pending.size).toBe(1);
 
     await expect(postShutdown(started.port)).resolves.toEqual({ ok: true });
     await waitForListenerClosed(started.port);
     expect(started.hub.pending.size).toBe(1);
-    resolveAgent?.({ action: "slow.action", id: "session-a#1", result: { accepted: true } });
+    resolveAgent?.({ action: "slow.action", id: sent.id, result: { accepted: true } });
 
     await expect(request).resolves.toMatchObject({ id: "drain-1", result: { accepted: true } });
     await Promise.all([started.hub.close(), clients[0].closed, agents[0].closed]);
@@ -232,11 +233,10 @@ describe("hub health and shutdown", () => {
       params: { url: "https://target.test" },
       id: "late-tab-not-found",
     });
-    await agents[0].waitFor((message): message is { type: "request"; action: string; id: string } =>
-      typeof message === "object" && message !== null &&
+    const sent = await agents[0].waitFor((message): message is { id: string } =>
       (message as { type?: unknown }).type === "request" &&
       (message as { action?: unknown }).action === "page.navigate" &&
-      (message as { id?: unknown }).id === "session-a#1",
+      (message as { sessionId?: unknown }).sessionId === "session-a",
     );
     expect(started.hub.sessions.get("session-a")).toMatchObject({ currentTabId: 1 });
     expect(started.hub.sessions.get("session-a")?.ownedTabs.has(1)).toBe(true);
@@ -246,7 +246,7 @@ describe("hub health and shutdown", () => {
     expect(started.hub.pending.size).toBe(1);
     resolveAgent?.({
       action: "page.navigate",
-      id: "session-a#1",
+      id: sent.id,
       error: { code: "TAB_NOT_FOUND", message: "late response", recoverable: true },
     });
 
@@ -345,11 +345,7 @@ describe("hub health and shutdown", () => {
     clients.push(await connectClient(started.port, { sessionId: "session-a" }));
 
     const request = clients[0].request({ action: "slow.action", id: "timeout-1", tabId: 1 });
-    await agents[0].waitFor((message): message is { type: "request"; id: string } =>
-      typeof message === "object" && message !== null &&
-      (message as { type?: unknown }).type === "request" &&
-      (message as { id?: unknown }).id === "session-a#1",
-    );
+    await agents[0].waitFor(isSlowRequest);
 
     await expect(postShutdown(started.port)).resolves.toEqual({ ok: true });
     await expect(request).resolves.toMatchObject({ id: "timeout-1", error: { code: "TIMEOUT" } });

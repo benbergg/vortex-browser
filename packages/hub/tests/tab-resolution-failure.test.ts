@@ -26,6 +26,42 @@ describe("tab resolution failures", () => {
     closeHub = undefined;
   });
 
+  it.each(['empty', 'available', 'missing', 'rebound', 'lost-create'])('isolates old work during %s', async mode => {
+    const started = await startTestHub();
+    closeHub = started.close;
+    const { port, hub } = started;
+    const heal = mode === 'missing' || mode === 'rebound';
+    const hold = mode === 'lost-create' ? 'tab.create' : heal ? 'dom.click' : 'tab.list';
+    agent = await connectFakeAgent(port, { browserId: 'a', handle: req => req.action === hold
+      ? new Promise<VtxResponse>(() => {}) : { id: req.id, action: req.action, result: heal ? [{ id: 7, url: 'https://a.test' }] : [] } });
+    client = await connectClient(port, { sessionId: 'owner' });
+    client.ws.send(JSON.stringify({ type: 'request', action: 'dom.click', id: 'old' }));
+    const held = await agent.waitFor((m): m is VtxRequest => (m as VtxRequest).action === hold);
+    if (mode === 'lost-create') {
+      expect(forwarded(agent, 'tab.create')).toHaveLength(1);
+      await agent.close();
+      await client.waitFor((m): m is object => (m as {notice?:string}).notice === 'browser-lost');
+      expect(hub.sessions.get('owner')!.buffer).toHaveLength(0);
+      agent = await connectFakeAgent(port, { browserId: 'a', tabs: [] });
+      const result = await client.waitFor((m): m is VtxResponse => (m as VtxResponse).id === 'old');
+      expect(result.error?.message).toMatch(/创建.*未知/);
+    } else {
+      client = await connectClient(port, { sessionId: 'owner' });
+      const b = mode === 'rebound' ? await connectFakeAgent(port, { browserId: 'b' }) : undefined;
+      try {
+        if (b) await client.request({ action: 'browser.select', id: 'switch', params: { browser: 'b' } });
+        agent.ws.send(JSON.stringify({ type: 'response', id: held.id, action: hold,
+          ...(heal ? { error: { code: 'TAB_NOT_FOUND', message: 'missing' } } : { result: mode === 'empty' ? [] : [{ id: 9, url: 'https://a.test' }] }) }));
+        await client.request({ action: 'diagnostics.version', id: 'barrier' });
+        expect(client.responses.some(r => r.id === 'old')).toBe(false);
+        expect(hub.sessions.get('owner')!.currentTabId).toBe(heal && !b ? 7 : null);
+        if (b) expect(forwarded(b, 'dom.click')).toHaveLength(0);
+      } finally { await b?.close(); }
+    }
+    expect(forwarded(agent, 'tab.create')).toHaveLength(0);
+    expect(forwarded(agent, 'dom.click')).toHaveLength(heal ? 1 : 0);
+  });
+
   it("shares the default request deadline with a slow tab.list", async () => {
     const started = await startTestHub();
     closeHub = started.close;
@@ -85,7 +121,7 @@ describe("tab resolution failures", () => {
 
     expect(client.responses).toHaveLength(0);
     expect(started.hub.sessions.get("session-a")?.buffer).toHaveLength(1);
-    expect(started.hub.sessions.get("session-a")?.buffer[0]).toMatchObject(request);
+    expect(started.hub.sessions.get("session-a")?.buffer[0]).toMatchObject({ request, browserId: 'browser-a', deadline: expect.any(Number) });
   });
 
   it("flushes a buffered request when the same browser returns within grace", async () => {

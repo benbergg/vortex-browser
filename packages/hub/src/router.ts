@@ -29,10 +29,12 @@ import {
   type BrowserEntry,
   BrowserRegistry,
   type SessionEntry,
+  type RequestSource,
+  type QueuedRequest,
   SessionRegistry,
 } from "./registry.js";
 import { matchBrowser, noBrowserHint, noBrowserMessage } from "./browser-match.js";
-import { RPC_TIMEOUT_HINT } from "./error-hints.js";
+import { OUTCOME_UNKNOWN_HINT, PROBE_TIMEOUT_HINT, RPC_TIMEOUT_HINT } from "./error-hints.js";
 import { BROWSER_CONTROL_ACTIONS, listBrowsers } from "./browser-control.js";
 import { PendingTable, type HubPending } from "./pending.js";
 import { CodeBatchLeases } from "./code-batch-leases.js";
@@ -63,6 +65,11 @@ import {
 
 export const REQUEST_TIMEOUT_MS = 30_000;
 export const REBIND_GRACE_MS = 15_000;
+
+class DispatchRejected extends Error {}
+class CreationUnknown extends Error {
+  constructor(readonly timedOut: boolean) { super("标签创建结果未知"); }
+}
 
 interface InternalPending {
   browserId: string;
@@ -154,7 +161,14 @@ export class HubRouter {
     this.sendToBrowser = options.sendToBrowser;
   }
 
-  handleRequest(sessionId: string, request: VtxRequest): void {
+  private sourceCurrent(source?: RequestSource): boolean {
+    if (!source) return true; // Batch requests use their lease.
+    const { session } = source;
+    return this.sessions.get(session.sessionId) === session &&
+      (source.ws === null ? session.sink === source.sink : session.ws === source.ws);
+  }
+
+  handleRequest(sessionId: string, request: VtxRequest, ws: SessionEntry["ws"], queued?: QueuedRequest): void {
     if (!this.acceptingRequests) {
       const session = this.sessions.get(sessionId);
       if (session) {
@@ -196,7 +210,10 @@ export class HubRouter {
       this.handleBrowserControl(sessionId, request);
       return;
     }
-    void this.track(this.forwardRequest(sessionId, request));
+    if (!session) return;
+    const source = request.batchId !== undefined || request.action.startsWith("code.") ? undefined :
+      queued?.source ?? (ws ? { session, ws } : { session, ws, sink: session.sink });
+    void this.track(this.forwardRequest(sessionId, request, source, queued?.retryCount, queued?.deadline));
   }
 
   private handleDomainPolicyControl(sessionId: string, request: VtxRequest): void {
@@ -364,8 +381,8 @@ export class HubRouter {
     this.acceptingRequests = false;
     const error = this.error(VtxErrorCode.TIMEOUT, "Hub is shutting down");
     for (const session of this.sessions.values()) {
-      const buffered = session.buffer.splice(0);
-      for (const request of buffered) {
+      this.failQueued(session, error);
+      for (const { request } of session.buffer.splice(0)) {
         this.sendResponse(session.sessionId, request, session.browserId ?? "", { error });
       }
     }
@@ -378,6 +395,7 @@ export class HubRouter {
   private async forwardRequest(
     sessionId: string,
     request: VtxRequest,
+    source: RequestSource | undefined,
     retryCount = 0,
     // 显式值(caller timeoutMs / 部署方 requestTimeoutMs,含 0)一律照办
     deadline = this.now() +
@@ -410,7 +428,8 @@ export class HubRouter {
       });
       return;
     }
-    const browserId = this.ensureBrowser(session, request);
+    const queue = (target: string | null) => this.bufferOrFail(session, request, source, target, deadline, retryCount);
+    const browserId = this.ensureBrowser(session, request, queue);
     if (!browserId) return;
     if (request.action === "code.start") {
       const error = this.codeBatchLeases.bindStart(sessionId, request, browserId);
@@ -429,7 +448,7 @@ export class HubRouter {
       return;
     }
     if (!browser?.ws) {
-      this.bufferOrFail(session, request);
+      queue(browserId);
       return;
     }
     if (!TABLESS_ACTIONS.has(request.action) && typeof request.params?.tabId === "number") {
@@ -473,6 +492,7 @@ export class HubRouter {
         : !Number.isFinite(cleanupRevision)
           ? domainPolicyUnavailablePayload({ action: request.action, reason: "sync-timeout" })
           : await this.waitForPolicyAck(browser, request.action, deadline);
+      if (!this.sourceCurrent(source)) return;
       if (cleanupError) {
         this.sendResponse(sessionId, request, browserId, { error: cleanupError });
         return;
@@ -481,6 +501,7 @@ export class HubRouter {
     const policyReadyError = session.domainPolicy && session.policyId
       ? await this.ensurePolicyReadyForRequest(session, browser, request.action, deadline)
       : null;
+    if (!this.sourceCurrent(source)) return;
     if (policyReadyError) {
       if (!this.acceptingRequests) {
         if (this.sessions.has(sessionId)) {
@@ -501,7 +522,7 @@ export class HubRouter {
 
     if (session.domainPolicy && request.action === "tab.create" &&
         typeof request.params?.url === "string" && request.params.url !== "about:blank") {
-      await this.createPolicyTab(session, browser, request, initialPolicyId, deadline);
+      await this.createPolicyTab(session, browser, request, initialPolicyId, deadline, source);
       return;
     }
 
@@ -513,20 +534,39 @@ export class HubRouter {
         session,
         browser,
         request,
-        (internalRequest) => this.callBrowser(
-          browserId,
-          sessionId,
-          internalRequest,
-          Math.max(0, deadline - this.now()),
-        ),
+        async (internalRequest) => {
+          const creating = internalRequest.action === "tab.create";
+          if (creating && (!this.sourceCurrent(source) || !this.isBoundToBrowser(session, browserId, browser) ||
+              session.policyId !== initialPolicyId || !this.acceptingRequests || deadline <= this.now())) {
+            throw new DispatchRejected("标签创建未派发");
+          }
+          try {
+            return await this.callBrowser(browserId, sessionId, internalRequest, deadline - this.now());
+          } catch (error) {
+            if (!creating || error instanceof DispatchRejected) throw error;
+            throw new CreationUnknown(error instanceof InternalRequestTimeoutError);
+          }
+        },
         (error) => error instanceof InternalRequestTimeoutError && deadline > this.now(),
-        () => this.browsers.get(browserId) === browser,
+        () => this.sourceCurrent(source) && this.acceptingRequests && deadline > this.now() &&
+          session.policyId === initialPolicyId && this.isBoundToBrowser(session, browserId, browser),
         (tab) => isTabAllowedForPolicy(tab.url, session.domainPolicy),
       );
+      if (!this.sourceCurrent(source)) return;
       prepared = preparation.request;
       needsTabResolution = preparation.needsTabResolution;
       tabIdBackfilledByHub = preparation.tabIdBackfilledByHub;
     } catch (error: unknown) {
+      if (!this.sourceCurrent(source)) return;
+      if (error instanceof CreationUnknown || error instanceof DispatchRejected) {
+        const timedOut = error instanceof CreationUnknown ? error.timedOut : deadline <= this.now();
+        const hint = error instanceof CreationUnknown ? OUTCOME_UNKNOWN_HINT : "请检查原浏览器连接和会话状态。";
+        this.sendResponse(sessionId, request, browserId, {
+          error: this.error(timedOut ? VtxErrorCode.TIMEOUT : VtxErrorCode.EXTENSION_NOT_CONNECTED,
+            `${error.message}，主操作未派发。${hint}`, hint),
+        });
+        return;
+      }
       if (!this.acceptingRequests) {
         if (this.sessions.has(sessionId)) {
           this.sendResponse(sessionId, request, browserId, {
@@ -538,7 +578,7 @@ export class HubRouter {
       if (!this.sessions.has(sessionId)) return;
       if (!this.browsers.get(browserId)?.ws) {
         if (session.browserId === null && session.lastBrowserId === browserId) {
-          this.bufferOrFail(session, request);
+          queue(browserId);
           return;
         }
         this.failBindingMismatch(sessionId, browserId, request);
@@ -576,7 +616,7 @@ export class HubRouter {
     if (deadline <= this.now()) {
       if (!this.sessions.has(sessionId)) return;
       this.sendResponse(sessionId, request, browserId, {
-        error: this.error(VtxErrorCode.TIMEOUT, `Request ${request.action} timed out`, RPC_TIMEOUT_HINT),
+        error: this.error(VtxErrorCode.TIMEOUT, `Request ${request.action} timed out，未派发`, PROBE_TIMEOUT_HINT),
       });
       return;
     }
@@ -588,6 +628,7 @@ export class HubRouter {
         : !Number.isFinite(revision)
           ? domainPolicyUnavailablePayload({ action: request.action, reason: "sync-timeout" })
           : await this.waitForPolicyAck(browser, request.action, deadline);
+      if (!this.sourceCurrent(source)) return;
       if (error) {
         this.sendResponse(sessionId, request, browserId, { error });
         return;
@@ -596,6 +637,7 @@ export class HubRouter {
     const policyGateError = session.domainPolicy && session.policyId
       ? await this.enforceTabPolicy(session, browser, prepared, deadline)
       : null;
+    if (!this.sourceCurrent(source)) return;
     if (session.policyId !== initialPolicyId) {
       this.sendResponse(sessionId, request, browserId, {
         error: this.error(VtxErrorCode.DOMAIN_POLICY_BLOCKED, "Session domain policy changed while preparing the action; retry with the current policy"),
@@ -618,7 +660,7 @@ export class HubRouter {
       }
       if (deadline <= this.now()) {
         this.sendResponse(sessionId, request, browserId, {
-          error: this.error(VtxErrorCode.TIMEOUT, `Request ${request.action} timed out`, RPC_TIMEOUT_HINT),
+          error: this.error(VtxErrorCode.TIMEOUT, `Request ${request.action} timed out，未派发`, PROBE_TIMEOUT_HINT),
         });
         return;
       }
@@ -699,6 +741,10 @@ export class HubRouter {
         syncedError = await this.waitForPolicyAck(browser, prepared.action, deadline);
       }
     }
+    if (!this.sourceCurrent(source)) {
+      finishActivationTransfer?.(true);
+      return;
+    }
     if (syncedError) {
       finishActivationTransfer?.(true);
       if (!this.acceptingRequests) {
@@ -716,7 +762,7 @@ export class HubRouter {
       }
       if (deadline <= this.now()) {
         this.sendResponse(sessionId, request, browserId, {
-          error: this.error(VtxErrorCode.TIMEOUT, `Request ${prepared.action} timed out`, RPC_TIMEOUT_HINT),
+          error: this.error(VtxErrorCode.TIMEOUT, `Request ${prepared.action} timed out，未派发`, PROBE_TIMEOUT_HINT),
         });
         return;
       }
@@ -761,12 +807,21 @@ export class HubRouter {
       const error = this.codeBatchLeases.validate(sessionId, request, session.browserId);
       if (error) { this.sendResponse(sessionId, request, browserId, { error }); return; }
     }
-    const hubRequestId = `${session.sessionId}#${++this.requestCounter}`;
+    const remaining = deadline - this.now();
+    if (source && (!this.acceptingRequests || remaining <= 0)) {
+      finishActivationTransfer?.(true);
+      this.sendResponse(sessionId, request, browserId, {
+        error: this.error(VtxErrorCode.TIMEOUT, this.acceptingRequests ? "请求已超期，未派发" : "Hub is shutting down"),
+      });
+      return;
+    }
+    const hubRequestId = `${this.hubEpoch}:${session.sessionId}#${++this.requestCounter}`;
     const timeout = setTimeout(() => {
       const pending = this.pending.take(hubRequestId);
       pending?.fail(this.error(VtxErrorCode.TIMEOUT, `Request ${request.action} timed out`, RPC_TIMEOUT_HINT));
-    }, Math.max(0, deadline - this.now()));
+    }, Math.max(0, remaining));
     const pending: HubPending = {
+      source,
       hubRequestId,
       sessionId,
       browserId,
@@ -779,13 +834,21 @@ export class HubRouter {
       // A timeout/disconnect does not prove whether the activation happened.
       fail: (error) => {
         finishActivationTransfer?.(false);
+        if (!this.sourceCurrent(source)) return;
+        if (source) {
+          error = {
+            ...error,
+            message: `${error.message}。操作结果未知。${OUTCOME_UNKNOWN_HINT}`,
+            hint: error.code === VtxErrorCode.TIMEOUT ? RPC_TIMEOUT_HINT : OUTCOME_UNKNOWN_HINT,
+          };
+        }
         this.sendResponse(sessionId, prepared, browserId, { error });
       },
     };
     this.pending.add(pending);
     const codeRunId = request.action === "code.start" ? request.params?.runId : request.batchId;
     const codeLease = typeof codeRunId === "string" ? this.codeBatchLeases.get(codeRunId) : undefined;
-    this.sendToBrowser(browserId, {
+    const sent = this.sendToBrowser(browserId, {
       ...prepared,
       ...(codeLease ? { batchId: codeLease.runId, batchDeadline: codeLease.expiresAt } : {}),
       type: "request",
@@ -794,6 +857,10 @@ export class HubRouter {
       browserId,
       ...(session.domainPolicy && session.policyId ? { policyId: session.policyId } : {}),
     });
+    if (!sent && source && this.pending.take(hubRequestId)) {
+      finishActivationTransfer?.(true);
+      this.sendResponse(sessionId, request, browserId, { error: this.notDispatched() });
+    }
   }
 
   handleAgentFrame(browserId: string, frame: VtxFrameFromAgent, ws?: BrowserEntry["ws"]): void {
@@ -820,11 +887,11 @@ export class HubRouter {
       }
       const pending = this.pending.take(frame.id);
       if (!pending) return;
+      if (!this.sourceCurrent(pending.source)) {
+        pending.finishActivationTransfer?.(!!frame.error);
+        return;
+      }
       if (this.shouldHealTab(pending, frame)) {
-        if (!this.acceptingRequests) {
-          pending.fail(this.error(VtxErrorCode.TIMEOUT, "Hub is shutting down"));
-          return;
-        }
         void this.track(this.healTab(pending));
         return;
       }
@@ -1054,24 +1121,47 @@ export class HubRouter {
     request: VtxRequest,
     policyId: string | null,
     deadline: number,
+    source?: RequestSource,
   ): Promise<void> {
     const browserId = browser.browserId;
     const sessionId = session.sessionId;
     const params = request.params ?? {};
-    const respondError = (error: VtxErrorPayload) => {
-      if (this.sessions.get(sessionId) === session) this.sendResponse(sessionId, request, browserId, { error });
+    let tabId: number | undefined;
+    const respondError = (error: VtxErrorPayload, phase?: string) => {
+      if (!this.sourceCurrent(source) || this.sessions.get(sessionId) !== session) return;
+      if (tabId !== undefined || phase) {
+        const prefix = tabId === undefined ? "" : `已创建标签 ${tabId}，`;
+        const hint = tabId === undefined ? OUTCOME_UNKNOWN_HINT : `请核对原浏览器标签 ${tabId} 的页面状态，不要重复建页。`;
+        error = { ...error, message: `${prefix}${phase ?? "导航未派发"}。${error.message}。${hint}`, hint };
+      }
+      this.sendResponse(sessionId, request, browserId, { error });
     };
+    const canSend = () => {
+      if (!this.sourceCurrent(source)) return false;
+      if (!this.acceptingRequests || deadline <= this.now()) {
+        respondError(this.error(VtxErrorCode.TIMEOUT, "Hub 已关闭或请求超期，未派发"));
+        return false;
+      }
+      if (!this.isBoundToBrowser(session, browserId, browser) || session.policyId !== policyId ||
+          (tabId !== undefined && browser.tabOwner.get(tabId) !== sessionId)) {
+        respondError(this.error(VtxErrorCode.DOMAIN_POLICY_BLOCKED, "会话、标签归属或域名策略已变更，未派发"));
+        return false;
+      }
+      return true;
+    };
+    if (!canSend()) return;
     try {
       const created = await this.callBrowser(browserId, sessionId, {
         action: "tab.create", id: request.id, params: { ...params, url: "about:blank" },
-      }, Math.max(0, deadline - this.now()));
+      }, deadline - this.now());
       if (created.error) { respondError(created.error); return; }
       const tab = created.result as { id?: unknown; tabId?: unknown } | undefined;
-      const tabId = typeof tab?.id === "number" ? tab.id : typeof tab?.tabId === "number" ? tab.tabId : undefined;
+      tabId = typeof tab?.id === "number" ? tab.id : typeof tab?.tabId === "number" ? tab.tabId : undefined;
       if (tabId === undefined) {
-        respondError(this.error(VtxErrorCode.INTERNAL_ERROR, "tab.create did not return a tab id"));
+        respondError(this.error(VtxErrorCode.INTERNAL_ERROR, "tab.create did not return a tab id"), "标签创建结果未知");
         return;
       }
+      if (!this.sourceCurrent(source)) return;
       if (!this.isBoundToBrowser(session, browserId, browser) || session.policyId !== policyId) {
         respondError(this.error(VtxErrorCode.DOMAIN_POLICY_BLOCKED, "Session or domain policy changed after creating the blank tab"));
         return;
@@ -1082,27 +1172,26 @@ export class HubRouter {
         ? await this.ensurePolicyReadyForRequest(session, browser, request.action, deadline)
         : domainPolicyUnavailablePayload({ action: request.action, reason: "sync-timeout" });
       if (syncError) { respondError(syncError); return; }
-      if (!this.isBoundToBrowser(session, browserId, browser) || session.policyId !== policyId ||
-          browser.tabOwner.get(tabId) !== sessionId) {
-        respondError(this.error(VtxErrorCode.DOMAIN_POLICY_BLOCKED, "Session, tab ownership, or domain policy changed before navigation"));
-        return;
-      }
+      if (!canSend()) return;
       const navigated = await this.callBrowser(browserId, sessionId, {
         action: "page.navigate", id: request.id, tabId, policyId: policyId ?? undefined,
         params: { url: params.url, waitForLoad: false },
       }, Math.max(0, deadline - this.now()));
-      if (navigated.error) { respondError(navigated.error); return; }
+      if (navigated.error) { respondError(navigated.error, "导航失败"); return; }
       const result = typeof navigated.result === "object" && navigated.result !== null
         ? navigated.result as { url?: unknown; title?: unknown } : {};
-      if (this.sessions.get(sessionId) === session) {
+      if (this.sourceCurrent(source) && this.sessions.get(sessionId) === session) {
         this.sendResponse(sessionId, request, browserId, {
           result: { id: tabId, url: result.url, title: result.title },
         });
       }
     } catch (error: unknown) {
-      respondError(error instanceof InternalRequestTimeoutError
-        ? this.error(VtxErrorCode.TIMEOUT, `Request ${request.action} timed out`, RPC_TIMEOUT_HINT)
-        : this.error(VtxErrorCode.DOMAIN_POLICY_UNAVAILABLE, `Could not create a policy-protected tab: ${error instanceof Error ? error.message : String(error)}`));
+      if (error instanceof DispatchRejected) {
+        respondError(this.error(deadline <= this.now() ? VtxErrorCode.TIMEOUT : VtxErrorCode.DOMAIN_POLICY_UNAVAILABLE, error.message));
+        return;
+      }
+      const code = error instanceof InternalRequestTimeoutError ? VtxErrorCode.TIMEOUT : VtxErrorCode.DOMAIN_POLICY_UNAVAILABLE;
+      respondError(this.error(code, "未收到浏览器确认"), tabId === undefined ? "标签创建结果未知" : "导航结果未知");
     }
   }
 
@@ -1169,7 +1258,7 @@ export class HubRouter {
           VtxErrorCode.TIMEOUT,
           `Request ${action} timed out while checking the target tab policy`,
           undefined,
-          { hint: RPC_TIMEOUT_HINT },
+          { hint: PROBE_TIMEOUT_HINT },
         ).toJSON();
       }
       const message = error instanceof Error ? error.message : String(error);
@@ -1238,6 +1327,7 @@ export class HubRouter {
       for (const sessionId of next.sessions) {
         const session = this.sessions.get(sessionId);
         if (!session) continue;
+        this.failQueued(session, browserWireIncompatible(next));
         this.clearSessionBinding(session, entry.browserId);
         session.browserId = null;
         session.rebindUntil = 0;
@@ -1306,6 +1396,7 @@ export class HubRouter {
   unregisterSession(sessionId: string, ws: SessionEntry["ws"]): void {
     const session = this.sessions.get(sessionId);
     if (!session || session.ws !== ws) return;
+    if (ws) this.dropQueuedSocket(session, ws);
     this.cancelSessionBatches(sessionId);
     // HTTP 建的会话只是被 --follow 借用了一条 socket，断开不该连 currentTab 一起带走
     if (session.virtual) {
@@ -1351,7 +1442,7 @@ export class HubRouter {
     this.pending.failSession(session.sessionId, cleanupError);
     this.failInternalForSession(session.sessionId, new Error(cleanupError.message));
     session.claiming = null;
-    session.buffer.splice(0);
+    for (const item of session.buffer.splice(0)) if ("timer" in item) clearTimeout(item.timer);
     this.clearSessionBinding(session);
     session.domainPolicy = null;
     session.policyId = null;
@@ -1421,7 +1512,7 @@ export class HubRouter {
     for (const sessionId of browser.sessions) this.sendToSession(sessionId, stamped);
   }
 
-  private ensureBrowser(session: SessionEntry, request: VtxRequest): string | null {
+  private ensureBrowser(session: SessionEntry, request: VtxRequest, queue: (target: string | null) => void): string | null {
     // 只认还在册的绑定；指向已消失的 browserId 时必须放行到重新分配，否则该 session 永久 503
     if (session.browserId && this.browsers.has(session.browserId)) {
       const bound = this.browsers.get(session.browserId)!;
@@ -1434,7 +1525,7 @@ export class HubRouter {
       return session.browserId;
     }
     if (session.rebindUntil > this.now()) {
-      this.bufferOrFail(session, request);
+      queue(session.lastBrowserId);
       return null;
     }
     const browserId = this.assignSession(session);
@@ -1493,6 +1584,9 @@ export class HubRouter {
 
   // 清理会话绑定及其 tab ownership
   clearSessionBinding(session: SessionEntry, targetBrowserId?: string): void {
+    if (!targetBrowserId || targetBrowserId !== session.lastBrowserId || !this.browsers.has(targetBrowserId)) {
+      this.failQueued(session);
+    }
     const browserIds = new Set<string>();
     if (session.browserId) browserIds.add(session.browserId);
     if (session.lastBrowserId) browserIds.add(session.lastBrowserId);
@@ -1549,23 +1643,76 @@ export class HubRouter {
     }
   }
 
-  private flushBuffer(session: SessionEntry): void {
-    const queued = session.buffer.splice(0);
-    for (const request of queued) this.handleRequest(session.sessionId, request);
+  private notDispatched(): VtxErrorPayload {
+    return this.error(VtxErrorCode.EXTENSION_NOT_CONNECTED, "原浏览器不可用，请求未派发", "请检查原浏览器连接与绑定。");
   }
 
-  private bufferOrFail(session: SessionEntry, request: VtxRequest): void {
-    if (session.rebindUntil > this.now() && session.buffer.length < 32) {
-      session.buffer.push(request);
-      return;
+  private takeQueued(item: QueuedRequest): boolean {
+    const { buffer } = item.source.session;
+    const index = buffer.indexOf(item);
+    if (index < 0) return false;
+    buffer.splice(index, 1);
+    clearTimeout(item.timer);
+    return true;
+  }
+
+  dropQueuedSocket(session: SessionEntry, ws: NonNullable<SessionEntry["ws"]>): void {
+    for (const item of [...session.buffer]) {
+      if ("source" in item && item.source.ws === ws) this.takeQueued(item);
     }
-    this.sendResponse(session.sessionId, request, session.browserId ?? "", {
-      error: this.error(
-        VtxErrorCode.EXTENSION_NOT_CONNECTED,
-        noBrowserMessage(session.browserPref, this.browsers),
-        noBrowserHint(session.browserPref, this.browsers),
-      ),
-    });
+  }
+
+  private finishQueued(item: QueuedRequest, error?: VtxErrorPayload): void {
+    if (!this.takeQueued(item) || !this.sourceCurrent(item.source)) return;
+    const { session, ws } = item.source;
+    const now = this.now();
+    if (item.deadline <= now && item.deadline <= item.rebindUntil) {
+      error = this.error(VtxErrorCode.TIMEOUT, "排队请求已超期，未派发", "请确认原浏览器连接。");
+    } else if (!error && (item.rebindUntil <= now || item.browserId !== session.browserId)) {
+      error = this.notDispatched();
+    }
+    if (error) this.sendResponse(session.sessionId, item.request, item.browserId, { error });
+    else this.handleRequest(session.sessionId, item.request, ws, item);
+  }
+
+  private failQueued(session: SessionEntry, error?: VtxErrorPayload): void {
+    for (const item of [...session.buffer]) {
+      if ("source" in item) this.finishQueued(item, error ?? this.notDispatched());
+    }
+  }
+
+  private flushBuffer(session: SessionEntry): void {
+    for (const item of [...session.buffer]) {
+      if ("source" in item) this.finishQueued(item);
+      else {
+        session.buffer.splice(session.buffer.indexOf(item), 1);
+        this.handleRequest(session.sessionId, item.request, session.ws);
+      }
+    }
+  }
+
+  private bufferOrFail(session: SessionEntry, request: VtxRequest, source: RequestSource | undefined,
+    browserId: string | null, deadline: number, retryCount: number): void {
+    const { rebindUntil } = session;
+    const now = this.now();
+    if (rebindUntil > now && session.buffer.length < 32) {
+      if (!source) {
+        session.buffer.push({ request });
+        return;
+      }
+      if (browserId && browserId === session.lastBrowserId) {
+        const item: QueuedRequest = {
+          source, request, browserId, deadline, retryCount, rebindUntil,
+          timer: setTimeout(() => this.finishQueued(item, this.notDispatched()), Math.min(deadline, rebindUntil) - now),
+        };
+        session.buffer.push(item);
+        return;
+      }
+    }
+    const error = session.buffer.length >= 32
+      ? this.error(VtxErrorCode.EXTENSION_NOT_CONNECTED, "浏览器重连队列已满，请求未派发")
+      : this.notDispatched();
+    this.sendResponse(session.sessionId, request, browserId ?? "", { error });
   }
 
   private expireBrowser(browserId: string, expiresAt: number): void {
@@ -1574,6 +1721,7 @@ export class HubRouter {
     this.lostBrowsers.delete(browserId);
     for (const session of this.sessions.values()) {
       if (session.lastBrowserId !== browserId || session.rebindUntil > this.now()) continue;
+      this.failQueued(session);
       session.lastBrowserId = null;
       session.rebindUntil = 0;
       session.ownedTabs.clear();
@@ -1586,7 +1734,7 @@ export class HubRouter {
   private updateTabState(pending: HubPending, response: VtxResponse): void {
     const session = this.sessions.get(pending.sessionId);
     const browser = this.browsers.get(pending.browserId);
-    if (!session || !browser || response.error) return;
+    if (!session || !browser || session.browserId !== pending.browserId || response.error) return;
     const result = response.result as { id?: unknown; tabId?: unknown } | undefined;
     const tabId = typeof result?.id === "number" ? result.id : typeof result?.tabId === "number" ? result.tabId : undefined;
     if (pending.request.action === "tab.create" && tabId !== undefined) {
@@ -1623,8 +1771,14 @@ export class HubRouter {
   private async healTab(pending: HubPending): Promise<void> {
     const session = this.sessions.get(pending.sessionId);
     const browser = this.browsers.get(pending.browserId);
-    if (!session || !browser) {
-      pending.fail(this.error(VtxErrorCode.EXTENSION_NOT_CONNECTED, "Browser agent is unavailable"));
+    if (!this.acceptingRequests || (pending.deadline !== undefined && pending.deadline <= this.now())) {
+      this.sendResponse(pending.sessionId, pending.request, pending.browserId, {
+        error: this.error(VtxErrorCode.TIMEOUT, this.acceptingRequests ? "标签恢复已超期，未派发" : "Hub is shutting down"),
+      });
+      return;
+    }
+    if (!session || !browser || session.browserId !== pending.browserId) {
+      this.sendResponse(pending.sessionId, pending.request, pending.browserId, { error: this.notDispatched() });
       return;
     }
     const missingTabId = pending.request.tabId;
@@ -1634,7 +1788,7 @@ export class HubRouter {
       if (session.currentTabId === missingTabId) session.currentTabId = null;
     }
     const { tabId: _tabId, tabIdBackfilled: _backfilled, ...unboundRequest } = pending.request;
-    await this.forwardRequest(pending.sessionId, unboundRequest, 1, pending.deadline);
+    await this.forwardRequest(pending.sessionId, unboundRequest, pending.source, 1, pending.deadline);
   }
 
   private requestTabId(request: VtxRequest): number | undefined {
@@ -1750,22 +1904,29 @@ export class HubRouter {
     request: VtxRequest,
     timeoutMs: number,
   ): Promise<VtxResponse> {
-    if (!this.acceptingRequests) return Promise.reject(new InternalRequestTimeoutError(request.action));
-    if (timeoutMs <= 0) return Promise.reject(new InternalRequestTimeoutError(request.action));
-    const id = `hub-internal-${++this.internalRequestCounter}`;
+    const business = request.action === "tab.create" || request.action === "page.navigate";
+    if (!this.acceptingRequests || timeoutMs <= 0) {
+      return Promise.reject(business ? new DispatchRejected(`${request.action} 未派发`) : new InternalRequestTimeoutError(request.action));
+    }
+    const id = `hub-internal-${this.hubEpoch}-${++this.internalRequestCounter}`;
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.internalPending.delete(id);
         reject(new InternalRequestTimeoutError(request.action));
       }, timeoutMs);
       this.internalPending.set(id, { browserId, sessionId, tabId: request.tabId, resolve, reject, timeout });
-      this.sendToBrowser(browserId, {
+      const sent = this.sendToBrowser(browserId, {
         ...request,
         type: "request",
         id,
         sessionId,
         browserId,
       });
+      if (!sent && business) {
+        clearTimeout(timeout);
+        this.internalPending.delete(id);
+        reject(new DispatchRejected(`${request.action} 未派发`));
+      }
     });
   }
 

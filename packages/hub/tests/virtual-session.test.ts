@@ -29,7 +29,7 @@ describe("virtual session transport", () => {
     closeHub = undefined;
   });
 
-  it("delivers a virtual session response through its sink without WebSocket fallback", async () => {
+  it.each(['none', 'leave', 'replace'])('preserves HTTP sink on follow: %s', async mode => {
     const sendToSession = vi.spyOn(WsHub.prototype, "sendToSession");
     const hub = await createHub({ port: 0, requestTimeoutMs: 1_000 });
     closeHub = hub.close;
@@ -38,36 +38,19 @@ describe("virtual session transport", () => {
       browserId: "browser-sink",
       handle: (req) => new Promise((resolve) => { release = () => resolve({ action: req.action, id: req.id, result: [] }); }),
     });
-    client = await connectClient(hub.port, { role: "cli", sessionId: "virtual-sink" });
-
-    const session = hub.sessions.get("virtual-sink");
-    expect(session).toBeDefined();
-    let responseResolve: ((frame: object) => void) | undefined;
-    const response = new Promise<object>((resolve) => {
-      responseResolve = resolve;
+    const response = fetch(`http://127.0.0.1:${hub.port}/api/tab/list`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-vortex-session': 'virtual-sink' }, body: '{}',
     });
-    session!.sink = (frame) => {
-      responseResolve?.(frame);
-      session!.sink = undefined;
-    };
-
-    client.ws.send(JSON.stringify({
-      type: "request",
-      id: "sink-roundtrip",
-      action: "tab.list",
-      sessionId: "virtual-sink",
-    }));
-
     try {
-      await agent.waitFor((message): message is { id: string } => (message as { id?: string })?.id?.endsWith("#1") === true);
-      session!.ws = null;
+      await agent.waitFor((m): m is object => (m as { action?: string }).action === 'tab.list');
+      const follow = () => connectClient(hub.port, { role: 'cli', sessionId: 'virtual-sink' });
+      if (mode !== 'none') client = await follow();
+      if (mode === 'leave') await client!.close();
+      if (mode === 'replace') client = await follow();
       release();
-      await expect(response).resolves.toMatchObject({
-        type: "response",
-        id: "sink-roundtrip",
-        action: "tab.list",
-      });
-      expect(sendToSession).not.toHaveBeenCalled();
+      expect((await response).status).toBe(200);
+      expect(hub.sessions.get('virtual-sink')?.sink).toBeUndefined();
+      if (mode === 'none') expect(sendToSession).not.toHaveBeenCalled();
     } finally {
       sendToSession.mockRestore();
     }

@@ -42,9 +42,9 @@ describe("same-session reconnect", () => {
     const otherBlocked = new Promise<void>((resolve) => { unblockOther = resolve; });
     agent.ws.removeAllListeners("message");
     agent.ws.on("message", (data) => {
-      const request = JSON.parse(data.toString()) as { type?: string; id: string; action: string };
+      const request = JSON.parse(data.toString()) as { type?: string; id: string; action: string; sessionId: string };
       if (request.type !== "request") return;
-      if (request.id.startsWith("session-b#")) {
+      if (request.sessionId === "session-b" && request.action === "slow.action") {
         otherHubRequestId = request.id;
         unblockOther();
         releaseOther = (response) => {

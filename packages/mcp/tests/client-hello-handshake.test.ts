@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { WebSocketServer, type WebSocket as WS } from "ws";
+import { WebSocketServer, WebSocket as WS } from "ws";
 import type { AddressInfo } from "node:net";
 import { errorConformanceCases } from "../../shared/tests/conformance/error-cases.js";
 
@@ -22,10 +22,12 @@ async function startFakeHub(opts: {
   welcome?: (hello: Record<string, unknown>) => Record<string, unknown>;
   welcomeDelayMs?: number;
   closeOnRequest?: boolean;
+  dropHellos?: number;
+  delayFirst?: number;
   response?: (request: Record<string, unknown>) => Record<string, unknown>;
 } = {}): Promise<Harness> {
   const sendWelcome = opts.sendWelcome ?? true;
-  const wss = new WebSocketServer({ port: 0, path: "/ws" });
+  const wss = new WebSocketServer({ host: "127.0.0.1", port: 0, path: "/ws" });
   const frames: Record<string, unknown>[] = [];
   await new Promise<void>((resolve) => wss.once("listening", () => resolve()));
 
@@ -34,6 +36,7 @@ async function startFakeHub(opts: {
       const msg = JSON.parse(data.toString()) as Record<string, unknown>;
       frames.push(msg);
       if (msg.type === "hello") {
+        if (frames.length <= (opts.dropHellos ?? 0)) { ws.close(); return; }
         if (sendWelcome) {
           const welcome = opts.welcome?.(msg) ?? {
             type: "welcome", wireVersion: 2, hubVersion: "test", sessionId: msg.sessionId,
@@ -44,7 +47,11 @@ async function startFakeHub(opts: {
         return;
       }
       // 非 hello 帧一律当请求应答，让 client 的调用能 resolve
-      if (opts.closeOnRequest) { ws.close(); return; }
+      if (opts.closeOnRequest && frames.length === 2) { ws.close(); return; }
+      if (opts.delayFirst && frames.length === 2) {
+        setTimeout(() => ws.send(JSON.stringify({ id: msg.id, success: true })), opts.delayFirst);
+        return;
+      }
       ws.send(JSON.stringify(opts.response?.(msg) ?? { id: msg.id, success: true, data: { ok: true } }));
     });
   });
@@ -73,6 +80,26 @@ afterEach(async () => {
 });
 
 describe("MCP client ↔ hub 握手", () => {
+  it.each([1, 2])('drops %i hellos before dispatch', async (dropHellos) => {
+    harness = await startFakeHub({ dropHellos });
+    const { sendRequest } = await loadClient();
+    const result = sendRequest('dom.click', {}, harness.port);
+    if (dropHellos === 1) await expect(result).resolves.toMatchObject({ success: true });
+    else await expect(result).rejects.toThrow(/未发/);
+    expect(harness.frames.filter(f => f.type === 'hello')).toHaveLength(2);
+    expect(harness.frames.filter(f => f.type === 'request')).toHaveLength(2 - dropHellos);
+  });
+
+  it.each([true, false])('does not replay after dispatch (close=%s)', async (closeOnRequest) => {
+    harness = await startFakeHub({ closeOnRequest, delayFirst: 5100 });
+    const { sendRequest } = await loadClient();
+    const error = await sendRequest('dom.click', {}, harness.port, 1, 1).catch(e => e);
+    await new Promise(r => setTimeout(r, 650));
+    expect(harness.frames.filter(f => f.action === 'dom.click')).toHaveLength(1);
+    expect(error.message).toMatch(/结果未知.*核对/);
+    await expect(sendRequest('tab.list', {}, harness.port)).resolves.toMatchObject({ success: true });
+  }, 9000);
+
   it("does not send an aborted request after a delayed handshake", async () => {
     harness = await startFakeHub({ welcomeDelayMs: 100 });
     const { sendRequest } = await loadClient();
@@ -82,6 +109,18 @@ describe("MCP client ↔ hub 握手", () => {
     await expect(request).rejects.toThrow("batch timed out");
     await new Promise((resolve) => setTimeout(resolve, 120));
     expect(harness.frames.filter((frame) => frame.type === "request")).toHaveLength(0);
+  });
+
+  it('cleans up a synchronous send failure without reconnecting', async () => {
+    harness = await startFakeHub();
+    const { sendRequest } = await loadClient();
+    await sendRequest('tab.list', {}, harness.port);
+    const send = vi.spyOn(WS.prototype, 'send').mockImplementationOnce(() => { throw new Error('Connection closed'); });
+    try {
+      await expect(sendRequest('dom.click', {}, harness.port)).rejects.toThrow(/结果未知/);
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally { send.mockRestore(); }
+    await expect(sendRequest('tab.list', {}, harness.port)).resolves.toMatchObject({ success: true });
   });
 
   it("transmits a batch scope on the actual hub request", async () => {
@@ -164,6 +203,7 @@ describe("MCP client ↔ hub 握手", () => {
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toMatch(/Wire protocol incompatible/);
     expect((error as Error).message).toContain("client wire version 2");
+    expect(harness.frames.map(f => f.type)).toEqual(['hello']);
     expect((error as Error).message).toContain("3-3");
     expect((error as Error).message).toMatch(/Update and restart/);
   });

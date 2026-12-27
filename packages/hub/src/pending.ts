@@ -4,7 +4,10 @@
  */
 import type { VtxErrorPayload, VtxRequest } from "@vortex-browser/shared";
 
+import type { RequestSource } from "./registry.js";
+
 export interface HubPending {
+  source?: RequestSource;
   hubRequestId: string;
   sessionId: string;
   browserId: string;

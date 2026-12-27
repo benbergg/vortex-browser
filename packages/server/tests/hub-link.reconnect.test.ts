@@ -4,6 +4,11 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HubLink } from "../src/hub-link.js";
+import { HubRouter } from '../../hub/src/router.js';
+import { BrowserRegistry, SessionRegistry, type BrowserEntry } from '../../hub/src/registry.js';
+import { getOrCreateVirtualSession } from '../../hub/src/virtual-session.js';
+import { makeBrowser } from '../../hub/tests/browser-fixture.js';
+import type { VtxRequest } from '@vortex-browser/shared';
 
 class FakeSocket {
   readyState = 0;
@@ -44,6 +49,65 @@ function hello() {
 describe("HubLink reconnect", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+
+  it.each([false, true])('isolates late extension replies across hub epochs (implicit tab=%s)', async implicit => {
+    const sockets: FakeSocket[] = [];
+    const link = new HubLink({
+      stdout: { write: vi.fn() } as unknown as NodeJS.WritableStream,
+      extensionDist: '/worktree/packages/extension/dist', repoRoot: '/worktree', ppid: 123,
+      resolvePort: () => 4321, random: () => 0.5,
+      createSocket: () => { const socket = new FakeSocket(); sockets.push(socket); return socket; },
+      ensureHubRunning: vi.fn(async () => ({ status: 'ok' })),
+    });
+    link.handleNmMessage(hello());
+    link.start();
+    const dispatch = async (hubEpoch: string, socket: FakeSocket) => {
+      socket.readyState = 1;
+      socket.emit('open');
+      const sessions = new SessionRegistry();
+      const frames: VtxRequest[] = [];
+      const replies: object[] = [];
+      const router = new HubRouter({
+        hubEpoch, sessions, browsers: new BrowserRegistry(),
+        sendToSession: (_, frame) => { if ((frame as { type: string }).type === 'response') replies.push(frame); },
+        sendToBrowser: (_, frame) => {
+          if ((frame as VtxRequest).type === 'request') frames.push(frame as VtxRequest);
+          socket.emit('message', JSON.stringify(frame));
+          return true;
+        },
+      });
+      router.registerBrowser(makeBrowser('browser-test', { ws: socket as unknown as BrowserEntry['ws'], wireCompatible: true }));
+      const session = getOrCreateVirtualSession({ sessions, now: Date.now }, 'stable');
+      router.assignSession(session, false);
+      router.handleRequest('stable', { action: 'page.info', id: 'original', ...(implicit ? {} : { tabId: 7 }) }, null);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(frames.map(f => f.action)).toEqual([implicit ? 'tab.list' : 'page.info']);
+      return { frames, replies, router };
+    };
+    try {
+      const old = await dispatch('first', sockets[0]);
+      sockets[0].close();
+      await vi.advanceTimersByTimeAsync(200);
+      const current = await dispatch('second', sockets[1]);
+      const respond = async (id: string, result: object) => {
+        const offset = sockets[1].sent.length;
+        link.handleNmMessage({ type: 'tool_response', requestId: id, result });
+        const responses = sockets[1].sent.slice(offset).map(raw => JSON.parse(raw)).filter(f => f.type === 'response');
+        for (const response of responses) current.router.handleAgentFrame('browser-test', response);
+        await vi.advanceTimersByTimeAsync(0);
+        return responses.length;
+      };
+      expect(await respond(old.frames[0].id, implicit ? [{ id: 99 }] : { stale: true })).toBe(0);
+      expect(current.replies).toHaveLength(0);
+      expect(current.frames).toHaveLength(1);
+      if (implicit) {
+        expect(await respond(current.frames[0].id, [{ id: 7, url: 'https://allowed.test' }])).toBe(1);
+        expect(current.frames[1]).toMatchObject({ action: 'page.info', tabId: 7 });
+      }
+      expect(await respond(current.frames.at(-1)!.id, { fresh: true })).toBe(1);
+      expect(current.replies).toMatchObject([{ id: 'original', result: { fresh: true } }]);
+    } finally { link.stop(); }
+  });
 
   it("redials after disconnect and calls ensureHubRunning after five failed attempts", async () => {
     const sockets: FakeSocket[] = [];

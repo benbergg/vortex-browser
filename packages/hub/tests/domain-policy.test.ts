@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { WsHub } from '../src/ws-hub.js';
 import { VtxErrorCode, type VtxPolicyAck, type VtxPolicySync, type VtxRequest, type VtxResponse } from "@vortex-browser/shared";
 import { connectClient, connectFakeAgent, defaultResponse, startTestHub, type RawTab } from "./helpers/harness.js";
 
@@ -299,6 +300,56 @@ describe("domain policy action-layer enforcement", () => {
       await agent.close();
       await hub.close();
     }
+  });
+
+  it.each([
+    ['expired', 0, 0, /未派发/], ['reject-create', 0, 0, /未派发/],
+    ['lost-create', 1, 0, /创建结果未知/], ['no-id', 1, 0, /核对/],
+    ['ack', 1, 0, /已创建.*42.*导航未派发/], ['replace', 1, 0, /unused/],
+    ['reject-nav', 1, 0, /已创建.*42.*导航未派发/],
+    ['lost-nav', 1, 1, /已创建.*42.*导航结果未知/], ['error-nav', 1, 1, /已创建.*42.*denied/],
+  ] as const)('reports policy creation stage: %s', async (mode, creates, navigations, pattern) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const hub = await startTestHub();
+    const agent = await connectFakeAgent(hub.port, { browserId: 'a', autoPolicyAck: false, handle: req => {
+      if (req.action === 'tab.create') return mode === 'lost-create' ? new Promise<VtxResponse>(() => {}) : okResponse(req, mode === 'no-id' ? {} : { id: 42 });
+      if (mode === 'lost-nav') return new Promise<VtxResponse>(() => {});
+      if (mode === 'error-nav') return { action: req.action, id: req.id, error: { code: VtxErrorCode.INVALID_PARAMS, message: 'denied' } };
+      return okResponse(req);
+    } });
+    let client = await connectClient(hub.port, { sessionId: 'creator' });
+    const original = WsHub.prototype.sendToBrowser;
+    const spy = vi.spyOn(WsHub.prototype, 'sendToBrowser').mockImplementation(function(this: WsHub, id, frame) {
+      const action = (frame as VtxRequest).action;
+      if ((mode === 'reject-create' && action === 'tab.create') || (mode === 'reject-nav' && action === 'page.navigate')) return false;
+      return original.call(this, id, frame);
+    });
+    const ack = (s: VtxPolicySync) => agent.ws.send(JSON.stringify({ type: 'policy-ack', epoch: s.epoch, revision: s.revision,
+      ...(mode === 'ack' && s.policies.some(p => p.tabIds.length) ? { error: { code: 'DOMAIN_POLICY_UNAVAILABLE', message: 'sync rejected' } } : {}) }));
+    try {
+      await client.request({ action: 'domainPolicy.set', params: { policy: { allowedDomains: ['allowed.test'] } }, id: 'set' });
+      const first = await agent.waitFor((m): m is VtxPolicySync => (m as VtxPolicySync).type === 'policy-sync' && !!(m as VtxPolicySync).policies.length);
+      client.ws.send(JSON.stringify({ type: 'request', action: 'tab.create', params: { url: 'https://allowed.test/new' }, id: 'create', timeoutMs: 500 }));
+      await client.request({ action: 'browser.list', id: 'barrier' });
+      if (mode === 'expired') vi.setSystemTime(Date.now() + 500);
+      ack(first);
+      if (creates && mode !== 'lost-create' && mode !== 'no-id') {
+        const next = await agent.waitFor((m): m is VtxPolicySync => (m as VtxPolicySync).type === 'policy-sync' && (m as VtxPolicySync).revision > first.revision);
+        if (mode === 'replace') client = await connectClient(hub.port, { sessionId: 'creator' });
+        ack(next);
+      }
+      if (mode === 'replace') {
+        await client.request({ action: 'diagnostics.version', id: 'next' });
+        expect(client.responses.some(r => r.id === 'create')).toBe(false);
+      } else {
+        const reply = await client.waitFor((m): m is VtxResponse => (m as VtxResponse).id === 'create', mode.startsWith('reject') ? 350 : 2000);
+        expect(reply.error?.message).toMatch(pattern);
+        if (mode.startsWith('lost') || mode === 'expired') expect(reply.error?.code).toBe('TIMEOUT');
+        if (mode === 'error-nav') expect(reply.error?.code).toBe('INVALID_PARAMS');
+      }
+      expect(agent.messages.filter(m => (m as VtxRequest).action === 'tab.create')).toHaveLength(creates);
+      expect(agent.messages.filter(m => (m as VtxRequest).action === 'page.navigate')).toHaveLength(navigations);
+    } finally { spy.mockRestore(); vi.useRealTimers(); await client.close(); await agent.close(); await hub.close(); }
   });
 
   it("installs the tab-scoped policy before navigating a newly created tab", async () => {

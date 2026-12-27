@@ -2,7 +2,7 @@
  * Author: qingwa
  * Description: Verifies one-shot healing for hub-backfilled tab errors.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { VtxErrorCode } from "@vortex-browser/shared";
 import { connectClient, connectFakeAgent, startTestHub, type FakeAgent, type TestClient } from "./helpers/harness.js";
 
@@ -16,6 +16,47 @@ describe("tab healing", () => {
     await agent?.close();
     await closeHub?.();
     closeHub = undefined;
+  });
+
+  it('preserves the first deadline and spent healing attempt across two interruptions', async () => {
+    let now = 1000;
+    const started = await startTestHub({ now: () => now });
+    closeHub = started.close;
+    const { port, hub } = started;
+    let actions = 0;
+    const connect = () => connectFakeAgent(port, {
+      browserId: 'a',
+      handle: req => {
+        if (req.action === 'tab.list') return { id: req.id, action: req.action, result: [{ id: 1, url: 'https://example.test' }] };
+        actions++;
+        return { id: req.id, action: req.action, error: { code: VtxErrorCode.TAB_NOT_FOUND, message: 'missing' } };
+      },
+    });
+    agent = await connect();
+    client = await connectClient(port, { sessionId: 'heal' });
+    await agent.close();
+    await client.waitFor((m): m is object => (m as { notice?: string }).notice === 'browser-lost');
+    const result = client.request({ id: 'old', action: 'page.info', timeoutMs: 4000 });
+    await client.request({ id: 'barrier', action: 'browser.list' });
+    const session = hub.sessions.get('heal')!;
+    expect(session.buffer[0]).toMatchObject({ deadline: 5000, retryCount: 0 });
+    now += 1000;
+    agent = await connectFakeAgent(port, { browserId: 'a', handle: req => {
+      if (req.action !== 'tab.list') {
+        actions++;
+        return { id: req.id, action: req.action, error: { code: VtxErrorCode.TAB_NOT_FOUND, message: 'gone' } };
+      }
+      if (!actions) return { id: req.id, action: req.action, result: [{ id: 2, url: 'https://example.test' }] };
+      void agent!.close();
+      return new Promise<never>(() => {});
+    } });
+    await vi.waitFor(() => expect(session.buffer[0]).toMatchObject({ deadline: 5000, retryCount: 1 }));
+    now += 1000;
+    agent = await connect();
+    expect((await result).error?.code).toBe(VtxErrorCode.TAB_NOT_FOUND);
+    expect(actions).toBe(2);
+    expect(session.buffer).toHaveLength(0);
+    expect(client.responses.filter(r => r.id === 'old')).toHaveLength(1);
   });
 
   it("re-fetches a hub-backfilled tab and retries exactly once", async () => {

@@ -61,6 +61,7 @@ describe("hub HTTP command routes", () => {
       expect(handleRequest).toHaveBeenCalledWith(
         `cli-${process.env.USER ?? "default"}`,
         expect.objectContaining({ action: "tab.list", id: expect.stringMatching(/^http-\d+$/) }),
+        null,
       );
     } finally {
       handleRequest.mockRestore();
@@ -300,7 +301,7 @@ describe("hub HTTP command routes", () => {
     expect((await oldResponsePromise).status).toBe(200);
   });
 
-  it("flushes a browser-lost buffer when an existing session rebinds online", async () => {
+  it("rejects buffered work on HTTP rebind and serves the new request on B", async () => {
     started = await startTestHub({ requestTimeoutMs: 1_000 });
     let agentA: FakeAgent | undefined;
     agentA = await addAgent(started, {
@@ -313,7 +314,7 @@ describe("hub HTTP command routes", () => {
         return { action: request.action, id: request.id, result: { echo: request.params ?? null } };
       },
     });
-    await addAgent(started, "browser-buffer-b");
+    const agentB = await addAgent(started, "browser-buffer-b");
     const client = await connectClient(started.port, {
       sessionId: "buffer-rebind",
       preferBrowserId: "browser-buffer-a",
@@ -347,8 +348,10 @@ describe("hub HTTP command routes", () => {
       expect(session?.buffer).toEqual([]);
       await expect(bufferedResponsePromise).resolves.toMatchObject({
         id: "buffer-rebind-request",
-        result: { echo: { from: "buffer" } },
+        error: { code: 'EXTENSION_NOT_CONNECTED', message: expect.stringContaining('未派发') },
       });
+      expect(agentB.messages).not.toContainEqual(expect.objectContaining({ action: 'page.info' }));
+      expect(agentB.messages).toContainEqual(expect.objectContaining({ action: 'tab.list' }));
     } finally {
       await client.close();
     }

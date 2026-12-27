@@ -35,6 +35,19 @@ export interface BrowserEntry {
   opener: Map<number, { openerTabId: number; at: number }>;
 }
 
+export type RequestSource = { session: SessionEntry; ws: WebSocket } |
+  { session: SessionEntry; ws: null; sink: SessionEntry["sink"] };
+
+export interface QueuedRequest {
+  request: VtxRequest;
+  source: RequestSource;
+  browserId: string;
+  deadline: number;
+  retryCount: number;
+  rebindUntil: number;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 export interface SessionEntry {
   sessionId: string;
   role: "mcp" | "cli";
@@ -50,7 +63,7 @@ export interface SessionEntry {
   browserId: string | null;
   lastBrowserId: string | null;
   rebindUntil: number;
-  buffer: VtxRequest[];
+  buffer: (QueuedRequest | { request: VtxRequest })[];
   ownedTabs: Set<number>;
   currentTabId: number | null;
   claiming: Promise<number> | null;

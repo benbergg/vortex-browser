@@ -153,7 +153,7 @@ export async function runSequence(
     try {
       out = await send(steps[i], i);
     } catch (err) {
-      // send 抛错等同该步未执行,可安全重试;不能让一步的异常掀掉整次调用
+      // send 抛错只表示该步失败，动作可能已生效；保留错误供调用者回验。
       out = { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
     const verifiable = supportsSelfVerification(steps[i].action);

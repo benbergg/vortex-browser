@@ -14,7 +14,7 @@ import {
   ListToolsRequestSchema,
   CallToolRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { sendRequest } from "./client.js";
+import { RequestOutcomeUnknownError, sendRequest } from "./client.js";
 import { getToolDefs, getToolDef, resolveToolDef, setEnabledCaps } from "./tools/registry.js";
 import { computeSchemaHash } from "./tools/schema-fingerprint.js";
 import { buildInstructions } from "./instructions.js";
@@ -1326,6 +1326,9 @@ export async function handleCallTool(
         isError: true,
         content: [{ type: "text" as const, text: formatError(err) }],
       };
+    }
+    if (err instanceof RequestOutcomeUnknownError) {
+      return { isError: true, content: [{ type: "text" as const, text: err.message }] };
     }
     const msg = err?.message ?? String(err);
     let friendly = msg;

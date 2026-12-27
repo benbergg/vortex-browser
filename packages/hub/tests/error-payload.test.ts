@@ -3,7 +3,8 @@
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_ERROR_META, VtxErrorCode } from "@vortex-browser/shared";
-import { RPC_TIMEOUT_HINT } from "../src/error-hints.js";
+import { WsHub } from "../src/ws-hub.js";
+import { vi } from "vitest";
 import { PendingTable } from "../src/pending.js";
 import { connectClient, connectFakeAgent, startTestHub, type FakeAgent, type TestClient } from "./helpers/harness.js";
 
@@ -36,7 +37,21 @@ describe("hub error payloads", () => {
 
     expect(response.error?.code).toBe(VtxErrorCode.TIMEOUT);
     expect(response.error?.recoverable).toBe(DEFAULT_ERROR_META[VtxErrorCode.TIMEOUT].recoverable);
-    expect(response.error?.hint).toBe(RPC_TIMEOUT_HINT);
+    expect(response.error?.message).toContain('结果未知');
+    expect(response.error?.hint).toContain('核对');
+  });
+
+  it('settles rejected sends as not dispatched', async () => {
+    const started = await startTestHub({ requestTimeoutMs: 500 });
+    closeHub = started.close;
+    agent = await connectFakeAgent(started.port, { browserId: 'a' });
+    client = await connectClient(started.port, { sessionId: 'owner' });
+    const send = vi.spyOn(WsHub.prototype, 'sendToBrowser').mockReturnValue(false);
+    try {
+      const reply = await client.request({ action: 'dom.click', id: 'reject', tabId: 1 });
+      expect(reply.error?.message).toContain('未派发');
+      expect(agent.messages).not.toContainEqual(expect.objectContaining({ action: 'dom.click' }));
+    } finally { send.mockRestore(); }
   });
 
   it("emits EXTENSION_NOT_CONNECTED with the shared hint and recoverable flag", async () => {

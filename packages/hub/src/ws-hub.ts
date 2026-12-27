@@ -149,6 +149,7 @@ export class WsHub {
     const sessionId = hello.sessionId ?? `${hello.role}-${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const existing = this.sessions.get(sessionId);
     if (existing?.ws && existing.ws !== ws) {
+      this.router.dropQueuedSocket(existing, existing.ws);
       this.router.cancelSessionBatches(sessionId);
       // 不先告知就关掉，--follow 的对端只看到静默断流，无从判断自己被顶了
       const notice: VtxNotice = {
@@ -313,7 +314,7 @@ export class WsHub {
       }
       return;
     }
-    if (frame.type === "request") this.router.handleRequest(peer.id, frame);
+    if (frame.type === "request") this.router.handleRequest(peer.id, frame, ws);
   }
 }
 
