@@ -1,7 +1,16 @@
 import { describe, it, expect } from "vitest";
+import { DEFAULT_ERROR_META } from "@vortex-browser/shared";
 import { formatDispatchError } from "../src/lib/dispatch-error.js";
 
 describe("formatDispatchError：hint 三层兜底", () => {
+  it("TAB_NOT_FOUND 使用默认恢复提示，但保留远端专用提示", () => {
+    const error = { code: "TAB_NOT_FOUND", message: "No tab with id 999" };
+    const prefix = "Error [TAB_NOT_FOUND]: No tab with id 999\nHint: ";
+    expect(formatDispatchError(error)).toBe(prefix + DEFAULT_ERROR_META.TAB_NOT_FOUND.hint);
+    const hint = "Specify tabId in strict mode.";
+    expect(formatDispatchError({ ...error, hint })).toBe(prefix + hint);
+  });
+
   it("远端带 hint 时优先用它", () => {
     const s = formatDispatchError({ code: "NO_EFFECT", message: "nothing happened", hint: "远端给的" });
     expect(s).toBe("Error [NO_EFFECT]: nothing happened\nHint: 远端给的");

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { VtxError, VtxErrorCode } from "@vortex-browser/shared";
+import { DEFAULT_ERROR_META, VtxError, VtxErrorCode } from "@vortex-browser/shared";
 import { ActionRouter } from "../src/lib/router.js";
 import type { NmRequest } from "@vortex-browser/shared";
 
@@ -21,9 +21,9 @@ describe("router 非 VtxError 兜底回填 DEFAULT_ERROR_META (ERR-1)", () => {
     r.register("x.fail", async () => { throw new Error("No tab with id 999"); });
     const resp = await r.dispatch(mkReq("x.fail"));
     expect(resp.error?.code).toBe(VtxErrorCode.TAB_NOT_FOUND);
-    expect(resp.error?.message).toContain("No tab");
-    expect(resp.error?.hint).toBeTruthy();
-    expect(typeof resp.error?.recoverable).toBe("boolean");
+    expect(resp.error?.message).toBe("No tab with id 999");
+    expect(resp.error?.hint).toBe(DEFAULT_ERROR_META.TAB_NOT_FOUND.hint);
+    expect(resp.error?.recoverable).toBe(false);
   });
 
   it("raw Error('Cannot access...') → PERMISSION_DENIED 且带 hint", async () => {

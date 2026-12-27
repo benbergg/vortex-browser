@@ -240,7 +240,7 @@ export const DEFAULT_ERROR_META: Record<VtxErrorCode, VtxErrorMeta> = {
     recoverable: true,
   },
   TAB_NOT_FOUND: {
-    hint: "tabId argument does not exist. Call vortex_tab_create to open a new tab, or omit tabId to operate on the active tab.",
+    hint: "Tab unavailable. Use vortex_tab_list to verify the intended page by URL and title. If needed, reopen a known URL via vortex_tab_create({url, active:false}). If unsure, stop. Pass tabId explicitly to vortex_observe and later calls. Use only fresh refs. Check page state before repeating actions.",
     recoverable: false,
   },
   TAB_CLOSED: {

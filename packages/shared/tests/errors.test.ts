@@ -153,6 +153,23 @@ describe("DEFAULT_ERROR_META coverage", () => {
 });
 
 describe("vtxError factory", () => {
+  it("TAB_NOT_FOUND requires explicit target verification and fresh observation", () => {
+    const error = vtxError(VtxErrorCode.TAB_NOT_FOUND, "No tab with id 999", { tabId: 999 }).toJSON();
+    expect(error).toMatchObject({
+      code: "TAB_NOT_FOUND",
+      message: "No tab with id 999",
+      context: { tabId: 999 },
+      recoverable: false,
+    });
+    expect(error.hint).toMatch(/vortex_tab_list.*verify.*URL and title/);
+    expect(error.hint).toContain("vortex_tab_create({url, active:false})");
+    expect(error.hint).toContain("If unsure, stop");
+    expect(error.hint).toMatch(/tabId explicitly.*vortex_observe.*later calls/);
+    expect(error.hint).toContain("only fresh refs");
+    expect(error.hint).toContain("Check page state before repeating");
+    expect(error.hint).not.toMatch(/omit tabId|active tab/i);
+  });
+
   it("injects default hint and recoverable from DEFAULT_ERROR_META", () => {
     const err = vtxError(VtxErrorCode.ELEMENT_OCCLUDED, "hidden by modal");
     const json = err.toJSON();
