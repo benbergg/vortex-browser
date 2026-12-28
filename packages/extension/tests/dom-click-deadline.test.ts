@@ -61,7 +61,13 @@ function fixture() {
           scripts.push(defer);
           return [{ result: { result: defer ? { deferToCdp: true } : { success: true } } }];
         }
-        if (args?.[0] === "#go") return [{ result: { result: { x: 20, y: 10, tag: "button", guard: { node: 'a', hit: 'a', external: false } } } }];
+        if (args?.[0] === "#go") {
+          if (args[3] === true) {
+            expect(args[4]).toEqual({ armed: true, until: 0, answer: 'dismiss', promptText: null, captured: [] });
+            dialogs.push('arm');
+          }
+          return [{ result: { result: { x: 20, y: 10, tag: "button", guard: { node: 'a', hit: 'a', external: false } } } }];
+        }
         if (args?.[0] === "page") return [{ result: await validate() }];
         if (args?.[0] === "dismiss") dialogs.push("arm");
         else if (!args) dialogs.push("disarm");

@@ -144,7 +144,12 @@ export async function cdpClickElement(
   dialogs?: Array<{ type: string; message: string }>;
 }> {
   const { force = false, observeEffect = false, windowMs, onDialog, promptText, pagination, guardDocumentId, deadlineAt } = options;
-  // page-side 探测（与原 dom.ts useRealMouse 分支 L106-169 完全一致，逐行复制 func 字面量）
+  const dlgAnswer = onDialog === "accept" ? "accept" : "dismiss";
+  // 普通主帧没有 iframe offset 查询。未采集效果时，探测成功即可 arm，省一次 MAIN 往返。
+  // 采集效果时仍须先 begin，避免 begin 失败后留下已启用的策略。
+  const probePolicy = guardDocumentId && !observeEffect
+    ? { armed: true, until: 0, answer: dlgAnswer, promptText: promptText ?? null, captured: [] }
+    : null;
   const rectRes = await nativePageQuery<{
     result?: { x: number; y: number; tag: string; text?: string; guard?: ClickGuard };
     error?: string;
@@ -153,7 +158,7 @@ export async function cdpClickElement(
   }>(
     tabId,
     frameId,
-    (sel: string, force: boolean, page?: { snapshotId: string; nodeIndex: number } | null, guarded = false) => {
+    (sel: string, force: boolean, page?: { snapshotId: string; nodeIndex: number } | null, guarded = false, policy?: typeof probePolicy) => {
       try {
         const captured: Element | null = page ? (window as any).__vortexPageSnapshots?.[page.snapshotId]?.validate?.(page.nodeIndex, sel, true) ?? null : null;
         if (page && !captured) return { errorCode: "STALE_SNAPSHOT", error: "Page changed since the snapshot was captured" };
@@ -256,20 +261,20 @@ export async function cdpClickElement(
           };
           guard = { node: id(el), hit: id(topEl), external: !state.contains(el, topEl) };
         }
-        return {
-          result: {
-            ...(guard ? { guard } : {}),
-            x: cxInner,
-            y: cyInner,
-            tag: el.tagName.toLowerCase(),
-            text: el.innerText?.slice(0, 200),
-          },
+        const result = {
+          ...(guard ? { guard } : {}),
+          x: cxInner,
+          y: cyInner,
+          tag: el.tagName.toLowerCase(),
+          text: el.innerText?.slice(0, 200),
         };
+        if (guard && policy) (window as any).__vortexDialogPolicy = policy;
+        return { result };
       } catch (err) {
         return { error: err instanceof Error ? err.message : String(err) };
       }
     },
-    pagination ? [selector, force, pagination] : guardDocumentId ? [selector, force, null, true] : [selector, force],
+    pagination ? [selector, force, pagination] : guardDocumentId ? [selector, force, null, true, probePolicy] : [selector, force],
   );
 
   if (rectRes?.error) mapPageError(rectRes, selector);
@@ -303,8 +308,7 @@ export async function cdpClickElement(
   }
 
   // dialog arm:CDP 真鼠标点击可能同步触发 confirm/alert/prompt,arm 后 override 据此抑制 + 应答。
-  const dlgAnswer = onDialog === "accept" ? "accept" : "dismiss";
-  await armDialogPolicyCdp(tabId, frameId, dlgAnswer, promptText ?? null);
+  if (!probePolicy) await armDialogPolicyCdp(tabId, frameId, dlgAnswer, promptText ?? null);
   let dialogs: Array<{ type: string; message: string }> = [];
   let inputAttempted = false;
   try {

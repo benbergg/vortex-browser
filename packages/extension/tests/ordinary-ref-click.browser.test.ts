@@ -102,9 +102,23 @@ async function probe(browser: Awaited<ReturnType<typeof chromium.launch>>, scene
       ...(variant === 'css' ? { selector: '#target' } : { snapshotId: snapshot.snapshotId, index: targets[0].index }),
       useRealMouse: variant !== 'trusted' && variant !== 'submit', trustedMode: variant === 'trusted', force: variant === 'force',
     };
+    if (variant === 'trusted') {
+      Object.assign(clickArgs, { onDialog: 'accept', promptText: 'confirmed' });
+      await frame.evaluate(() => {
+        document.addEventListener('mousemove', () => {
+          Object.assign(window, { policyAtMove: structuredClone((window as any).__vortexDialogPolicy) });
+        }, { capture: true, once: true });
+      });
+    }
     const start = performance.now();
     const click = await dispatch('dom.click', clickArgs);
     const ms = performance.now() - start;
+    if (variant === 'trusted') {
+      expect(await frame.evaluate(() => (window as any).policyAtMove)).toMatchObject({
+        armed: true, answer: 'accept', promptText: 'confirmed', captured: [],
+      });
+      expect(await frame.evaluate(() => (window as any).__vortexDialogPolicy.armed)).toBe(false);
+    }
     const evidence: Evidence = await frame.evaluate(() => (window as Window & { clickEvidence?: Evidence }).clickEvidence);
     const result = click.result as { success?: boolean; mode?: string; degraded?: string } | undefined;
     const row = { build: runtime === candidate ? 'candidate' : 'baseline', round, scene, variant, ms, ...evidence, commands, error: click.error?.code, success: result?.success, mode: result?.mode, degraded: result?.degraded };
