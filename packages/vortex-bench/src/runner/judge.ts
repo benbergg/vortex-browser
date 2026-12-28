@@ -76,7 +76,7 @@ export function pickSavedToPath(content: unknown[]): string | null {
  *   - file/超大模式: text block,JSON 内含 {savedTo, width, height, bytes}
  * 两种形态都取成 {base64, mimeType}。
  */
-async function extractImage(res: unknown): Promise<JudgeImage> {
+export async function extractImage(res: unknown): Promise<JudgeImage> {
   const content = (res as { content?: unknown }).content;
   if (!Array.isArray(content)) throw new Error("screenshot 返回无 content");
 

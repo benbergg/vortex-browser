@@ -3,7 +3,18 @@
 // 用 mcpCall mock 捕获实际请求参数,断言 format / quality / deviceScaleFactor 字段。
 
 import { describe, it, expect, vi } from "vitest";
-import { judgePage } from "../src/runner/judge.js";
+import { beforeEach } from "vitest";
+import { judgePage as runJudge } from "../src/runner/judge.js";
+import { callJudge } from "../src/runner/judge-llm.js";
+
+vi.mock("../src/runner/judge-llm.js", () => ({ callJudge: vi.fn(async () => '{"misses":[]}') }));
+beforeEach(() => vi.clearAllMocks());
+async function judgePage(...args: Parameters<typeof runJudge>) {
+  const result = await runJudge(...args);
+  expect(result.error).toBeUndefined();
+  expect(callJudge).toHaveBeenCalled();
+  return result;
+}
 import { resolveProfile } from "../src/runner/judge-screenshot-profile.js";
 
 describe("judge.ts profile 透传到 vortex_screenshot 调用", () => {

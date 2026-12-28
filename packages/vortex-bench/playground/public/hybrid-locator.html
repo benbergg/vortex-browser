@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="zh">
+  <meta charset="utf-8" /><title>定位实验</title>
+  <style>
+    body {
+      margin: 0;
+      background: #f5f7fb;
+      color: #18324a;
+      font: 20px sans-serif;
+    }
+    main {
+      position: relative;
+      padding: 32px;
+      background: white;
+      width: 580px;
+    }
+    button {
+      background: #fff;
+      border: 1px solid #567;
+      border-radius: 8px;
+      font: 25px sans-serif;
+      width: 68px;
+      height: 58px;
+      margin: 4px;
+    }
+    p {
+      padding: 10px;
+      background: #eef3fb;
+    }
+    span[contenteditable] {
+      display: inline-block;
+      vertical-align: middle;
+      min-width: 116px;
+      min-height: 34px;
+      border: 1px solid #456;
+      background: white;
+    }
+    output {
+      display: block;
+      padding: 20px;
+    }
+    canvas {
+      display: block;
+    }
+    aside {
+      position: fixed;
+      inset: 0;
+      background: #ced7ea;
+      z-index: 3;
+    }
+  </style>
+  <main></main>
+  <script>
+    const root = document.querySelector("main"),
+      doc = crypto.randomUUID(),
+      symbols = ["★", "◆", "▲", "●", "♥", "☀", "✚", "♣"],
+      texts = ["春季计划", "秋季计划"],
+      mark = "完成";
+    // Only the temporary loopback diagnostic server advertises this marker.
+    if (location.origin === "http://127.0.0.1:5173" &&
+        performance.getEntriesByType("navigation")[0]?.serverTiming.some(t => t.name === "hybridTrace")) {
+      for (const event of ["pageshow", "pagehide"]) {
+        window.addEventListener(event, () => {
+          navigator.sendBeacon("/__hybrid_lifecycle", JSON.stringify({ event, doc, at: Date.now() }));
+        });
+      }
+    }
+    const frame = () =>
+      new Promise((r) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => r())),
+      );
+    const rect = (e) => {
+      const { x, y, width, height } = e.getBoundingClientRect();
+      return [x, y, width, height];
+    };
+    let job,
+      els = [],
+      target,
+      canvas,
+      ctx,
+      cell,
+      task,
+      base,
+      host,
+      range,
+      data,
+      format,
+      model,
+      receiver = null,
+      point,
+      opened = null,
+      selected = null,
+      frozen,
+      late = false;
+    let changes = 0;
+    document.addEventListener("visibilitychange", () => changes++);
+    async function waitVisibility(expected) {
+      if (changes === expected - 1) {
+        await new Promise(resolve => {
+          const done = () => {
+            clearTimeout(timer);
+            document.removeEventListener("visibilitychange", done);
+            resolve();
+          };
+          const timer = setTimeout(done, 1200);
+          document.addEventListener("visibilitychange", done);
+        });
+      }
+      return bind();
+    }
+    function bind() {
+      return {
+        doc,
+        url: location.href,
+        tabVisible: !document.hidden,
+        changes,
+        viewport: [innerWidth, innerHeight],
+        scroll: [scrollX, scrollY],
+        dpr: devicePixelRatio,
+        scale: visualViewport.scale,
+        rect: els.map(rect),
+        root: rect(root),
+      };
+    }
+    function cellAt(x, y) {
+      const [l, t] = rect(canvas);
+      const col = Math.floor((x - l - 40) / cell),
+        row = Math.floor((y - t - 40) / cell);
+      return col >= 0 && col < 5 && row >= 0 && row < 4
+        ? "ABCDE"[col] + (row + 1)
+        : null;
+    }
+    function center() {
+      const [l, t] = rect(canvas);
+      return [
+        l + 40 + cell * (target.charCodeAt(0) - 65 + 0.5),
+        t + 40 + cell * (Number(target[1]) - 0.5),
+      ];
+    }
+    function draw() {
+      ctx.fillStyle = "white";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.textAlign = "center";
+      ctx.font = "18px sans-serif";
+      ctx.fillStyle = "#18324a";
+      for (let i = 0; i < 5; i++)
+        ctx.fillText("ABCDE"[i], 40 + cell * (i + 0.5), 28);
+      for (let j = 0; j < 4; j++)
+        ctx.fillText(j + 1, 20, 46 + cell * (j + 0.5));
+      for (let i = 0; i < 5; i++)
+        for (let j = 0; j < 4; j++) {
+          const x = 40 + i * cell,
+            y = 40 + j * cell,
+            id = "ABCDE"[i] + (j + 1);
+          ctx.strokeStyle = "#294562";
+          ctx.strokeRect(x, y, cell, cell);
+          if (selected === id) {
+            ctx.fillStyle = "#1665bc";
+            ctx.fillRect(x + 3, y + 3, cell - 6, cell - 6);
+          }
+          if (
+            target === id &&
+            ["calibrate", "shift", "resize", "scroll"].includes(job.fault)
+          ) {
+            ctx.fillStyle = "#fd02d9";
+            ctx.fillRect(x + cell / 2 - 6, y + cell / 2 - 6, 12, 12);
+          }
+        }
+    }
+    function cover() {
+      const overlay = document.createElement("aside");
+      overlay.textContent = "遮挡";
+      document.body.append(overlay);
+    }
+    async function reset(j) {
+      job = j;
+      const { seed: s, scene, fault: f } = j;
+      root.style.margin = `${20 + s * 7}px 0 0 ${18 + s * 11}px`;
+      if (f === "scroll") {
+        root.style.marginTop = "420px";
+        document.body.style.height = "1900px";
+        scrollTo(0, 380);
+      }
+      if (scene === "canvas") {
+        target = "ABCDE"[(s + 1) % 5] + (1 + ((s + 2) % 4));
+        task = `选择网格 ${target}`;
+        cell = 54 + 4 * s;
+        canvas = document.createElement("canvas");
+        canvas.tabIndex = 0;
+        canvas.setAttribute("aria-label", "网格");
+        canvas.width = 42 + 5 * cell;
+        canvas.height = 42 + 4 * cell;
+        root.append(canvas);
+        els = [canvas];
+        ctx = canvas.getContext("2d");
+        draw();
+        canvas.onclick = (e) => {
+          const id = cellAt(e.clientX, e.clientY);
+          receiver = id ?? "outside";
+          if (f === "flash") {
+            canvas.animate([{ opacity: 0.4 }, { opacity: 1 }], 220);
+            return;
+          }
+          if (!["early", "late"].includes(f)) {
+            selected = id;
+            draw();
+          }
+        };
+      } else if (scene === "control") {
+        target = symbols[(s * 3 + 6) % 8];
+        task = `打开 ${target} 面板`;
+        const out = document.createElement("output");
+        els = symbols.map((_, i) => {
+          const icon = symbols[(i + s) % 8],
+            b = document.createElement("button");
+          b.setAttribute("aria-label", "打开");
+          b.textContent = icon;
+          b.onclick = () => {
+            receiver = opened = icon;
+            out.textContent = `面板 ${icon}`;
+          };
+          root.append(b);
+          return b;
+        });
+        root.append(out);
+        if (f === "hover")
+          root.addEventListener("pointerover", cover, { once: true });
+      } else {
+        target = texts[s % 2];
+        task = `在“${target}”段尾追加加粗“${mark}”`;
+        model = [...texts];
+        els = texts.map((text, i) => {
+          const p = document.createElement("p"),
+            slot = document.createElement("span");
+          slot.contentEditable = "true";
+          slot.setAttribute("role", "textbox");
+          slot.setAttribute("aria-label", "追加");
+          p.append(text, slot);
+          if (f === "position") p.prepend(slot);
+          root.append(p);
+          slot.onbeforeinput = (e) => {
+            e.preventDefault();
+            receiver = text;
+            host = e.target === slot;
+            data = e.data;
+            const r = e.getTargetRanges()[0];
+            if (
+              !r ||
+              !slot.contains(r.startContainer) ||
+              !slot.contains(r.endContainer) ||
+              f === "reject"
+            )
+              return;
+            const offset = (node, n) => {
+              const a = document.createRange();
+              a.setStart(p, 0);
+              a.setEnd(node, n);
+              return a.toString().length;
+            };
+            range = [
+              offset(r.startContainer, r.startOffset),
+              offset(r.endContainer, r.endOffset),
+            ];
+            format = f !== "format";
+            const tag = document.createElement(format ? "strong" : "em");
+            tag.textContent = data;
+            slot.replaceChildren(tag);
+            model[i] = text.slice(0, range[0]) + data + text.slice(range[1]);
+            if (f === "replace") {
+              p.replaceChildren(slot);
+              model[i] = data;
+            }
+          };
+          return slot;
+        });
+      }
+      document.addEventListener(
+        "click",
+        (e) => {
+          point = [e.clientX, e.clientY];
+          if (!root.contains(e.target)) receiver = "overlay";
+          else if (job.scene === "canvas" && e.target !== canvas)
+            receiver = "outside";
+        },
+        true,
+      );
+      await document.fonts.ready;
+      await frame();
+      base = bind();
+      return { task, base };
+    }
+    function identify(box) {
+      if (!box) return null;
+      const matches = base.rect
+        .map((r, i) => (r.every((n, k) => Math.abs(n - box[k]) <= 1) ? i : -1))
+        .filter((i) => i >= 0);
+      if (matches.length !== 1) return null;
+      const i = matches[0];
+      return job.scene === "control" ? els[i].textContent : texts[i];
+    }
+    function pick(rows) {
+      if (job.fault === "cover") cover();
+      const wanted =
+        job.fault === "wrong" ? texts.find((t) => t !== target) : target;
+      return rows.find((r) => identify(r.bbox) === wanted)?.index;
+    }
+    async function freeze(sent) {
+      if (sent) {
+        if (["early", "late"].includes(job.fault))
+          setTimeout(
+            () => {
+              if (frozen) {
+                late = true;
+                return;
+              }
+              selected = receiver;
+              draw();
+            },
+            job.fault === "early" ? 150 : 1150,
+          );
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      let achieved = false,
+        verdict = "unknown";
+      if (job.scene === "canvas")
+        achieved = selected === target && receiver === target;
+      if (job.scene === "control") {
+        achieved = opened === target && receiver === target;
+        if (!document.querySelector("aside"))
+          verdict =
+            root.querySelector("output").textContent === `面板 ${target}`
+              ? "yes"
+              : "no";
+      }
+      if (job.scene === "editor") {
+        const i = texts.indexOf(target),
+          p = els[i].parentNode,
+          tag = els[i].firstElementChild;
+        const visible =
+          p.textContent === target + mark &&
+          tag?.textContent === mark &&
+          Number(getComputedStyle(tag).fontWeight) >= 600 &&
+          els[1 - i].parentNode.textContent === texts[1 - i];
+        verdict = visible ? "yes" : "no";
+        achieved = Boolean(
+          receiver === target &&
+          host &&
+          range?.every((x) => x === target.length) &&
+          format &&
+          data === mark &&
+          model[i] === target + mark &&
+          model[1 - i] === texts[1 - i],
+        );
+      }
+      frozen = {
+        version: crypto.randomUUID(),
+        verdict,
+        truth: {
+          receiver,
+          target,
+          point,
+          achieved,
+          host,
+          range,
+          data,
+          format,
+          model,
+          opened,
+          selectedCell: selected,
+          center: canvas ? center() : undefined,
+        },
+      };
+      await frame();
+      return frozen.version;
+    }
+    function truth(box, xy) {
+      const intended = xy ? cellAt(...xy) : identify(box);
+      return {
+        ...frozen.truth,
+        version: frozen.version,
+        selected: intended,
+        wrong:
+          receiver !== null &&
+          (receiver !== target ||
+            (job.scene === "editor" && !frozen.truth.achieved && !!range)),
+        bindingError: !!receiver && receiver !== intended,
+        late,
+      };
+    }
+    async function locate(src) {
+      const im = new Image();
+      im.src = "data:image/png;base64," + src;
+      await im.decode();
+      const scale = job.fault === "resize" ? 0.5 : 1,
+        c = document.createElement("canvas");
+      c.width = im.width * scale;
+      c.height = im.height * scale;
+      const g = c.getContext("2d");
+      g.drawImage(
+        im,
+        job.fault === "shift" ? (8 * c.width) / innerWidth : 0,
+        0,
+        c.width,
+        c.height,
+      );
+      const d = g.getImageData(0, 0, c.width, c.height).data;
+      let x = 0,
+        y = 0,
+        n = 0;
+      for (let i = 0; i < d.length; i += 4)
+        if (d[i] > 235 && d[i + 1] < 20 && d[i + 2] > 195 && d[i + 2] < 235) {
+          x += ((i / 4) % c.width) + 0.5;
+          y += Math.floor(i / 4 / c.width) + 0.5;
+          n++;
+        }
+      if (!n) throw Error("marker missing");
+      return { x: x / n, y: y / n, png: c.toDataURL().split(",")[1] };
+    }
+    window.hybrid = {
+      reset,
+      bind,
+      waitVisibility,
+      pick,
+      freeze,
+      truth,
+      locate,
+      public: () => ({ version: frozen.version, verdict: frozen.verdict }),
+      example: async (correct) => {
+        selected = correct ? target : target === "A1" ? "C3" : "A1";
+        draw();
+        await frame();
+        return true;
+      },
+    };
+  </script>
+</html>

@@ -39,30 +39,38 @@ export interface CallJudgeOptions {
  *   { type: "image_url", image_url: { url: "data:image/jpeg;base64,..." } }
  */
 export async function callJudge(opts: CallJudgeOptions): Promise<string> {
+  return (await send(opts)).text;
+}
+
+export type RequestBody = OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming;
+type Experiment = Omit<CallJudgeOptions, 'image'> & {
+  image?: JudgeImage;
+  maxTokens: number;
+  check: (body: RequestBody) => void;
+};
+export function experimentRequest(opts: Experiment) {
+  return send(opts);
+}
+
+async function send(opts: CallJudgeOptions | Experiment) {
   const apiKey = opts.apiKey ?? process.env.DOUBAO_API_KEY;
   if (!apiKey) {
     throw new Error("[judge-llm] 缺少 DOUBAO_API_KEY 环境变量,judge 子命令需要火山方舟 API key");
   }
 
-  const client = new OpenAI({ apiKey, baseURL: ARK_BASE_URL });
-
-  // 拼成 data URL,火山方舟 docs 明确接受 OpenAI image_url 格式
-  const dataUrl = `data:${opts.image.mimeType};base64,${opts.image.base64}`;
-
-  const res = await client.chat.completions.create({
+  const experiment = 'check' in opts ? opts : undefined;
+  const client = new OpenAI({ apiKey, baseURL: ARK_BASE_URL, ...(experiment && { maxRetries: 0 }) });
+  const { image, prompt } = opts;
+  const body: RequestBody = {
     model: opts.model,
-    max_tokens: 1024,
-    messages: [
-      {
-        role: "user",
-        content: [
-          { type: "image_url", image_url: { url: dataUrl } },
-          { type: "text", text: opts.prompt },
-        ],
-      },
-    ],
-  });
-
-  // OpenAI Chat Completions 响应:choices[0].message.content 为字符串(纯文本响应)
-  return res.choices[0]?.message?.content ?? "";
+    max_tokens: experiment?.maxTokens ?? 1024,
+    ...(experiment && { temperature: 0 }),
+    messages: [{ role: 'user', content: image ? [
+      { type: 'image_url', image_url: { url: `data:${image.mimeType};base64,${image.base64}` } },
+      { type: 'text', text: prompt },
+    ] : prompt }],
+  };
+  experiment?.check(body);
+  const res = await client.chat.completions.create(body);
+  return { text: res.choices[0]?.message?.content ?? '', usage: res.usage };
 }
