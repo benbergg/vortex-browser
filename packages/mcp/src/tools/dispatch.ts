@@ -140,7 +140,7 @@ export function dispatchNewTool(
     // 真 a11y subtree 集成留 v0.6.x follow-up（spec L4 §0.1 deferred）。
     // ──────────────────────────────────────────────────────────────────
     case "vortex_act": {
-      const { action: actionName, value, options, target, ...rest } = params;
+      const { action: actionName, value, options, target, readTextAfterClick: _flatRead, ...rest } = params;
       const v05Action = ACT_TO_V05[actionName as string];
       if (!v05Action) {
         throw vtxError(
@@ -202,6 +202,9 @@ export function dispatchNewTool(
         if (o.force !== undefined) next.force = o.force;
         // GAP-G(N0062): click 效果信号采集开关，透传到 dom.ts CLICK handler
         if (o.observeEffect !== undefined) next.observeEffect = o.observeEffect;
+        if (actionName === "click" && o.readTextAfterClick !== undefined) {
+          next.readTextAfterClick = o.readTextAfterClick;
+        }
         if (o.windowMs !== undefined) next.windowMs = o.windowMs;
         if (o.onDialog !== undefined) next.onDialog = o.onDialog;
         if (o.promptText !== undefined) next.promptText = o.promptText;

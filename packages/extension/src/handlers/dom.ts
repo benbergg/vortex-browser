@@ -1,4 +1,5 @@
-import { DomActions, VtxError, VtxErrorCode, vtxError, withDiagnosis } from "@vortex-browser/shared";
+import { readClickText } from "../lib/click-post-text.js";
+import { DomActions, VtxError, VtxErrorCode, vtxError, withDiagnosis, splitDiagnosis } from "@vortex-browser/shared";
 import type { ActionRouter } from "../lib/router.js";
 import { isDebuggerBusyMessage, type DebuggerManager } from "../lib/debugger-manager.js";
 import { getActiveTabId, buildExecuteTarget, ensureFrameAttached } from "../lib/tab-utils.js";
@@ -1355,8 +1356,24 @@ export function registerDomHandlers(
       return res?.result;
     },
 
-    [DomActions.CLICK]: async (args, tabId) => {
+    [DomActions.CLICK]: async (args, tabId, request, deadlineAt) => {
       const __t = resolveTarget(args, true);
+      const css = request?.batchId ? undefined : args.readTextAfterClick;
+      if (css === undefined) return executeClick();
+      if (typeof css !== "string" || !css.trim() || (__t.boundFrameId ?? args.frameId ?? 0) !== 0) {
+        throw vtxError(VtxErrorCode.INVALID_PARAMS, "readTextAfterClick requires main-frame CSS");
+      }
+      const { boundTabId, boundDocumentId } = __t;
+      if (boundTabId == null || !boundDocumentId) {
+        throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Missing snapshot document identity");
+      }
+      const result = await executeClick();
+      const { value, diagnosis } = splitDiagnosis(result);
+      if (!value || typeof value !== "object" || !("success" in value) || value.success !== true) return result;
+      const postText = await readClickText(boundTabId, boundDocumentId, css, deadlineAt);
+      return withDiagnosis({ ...value, postText }, diagnosis);
+
+      async function executeClick(): Promise<unknown> {
       // let 声明：gate 自愈后用 __heal.selector 重绑，下游所有引用统一用 selector。
       let selector = __t.selector;
       const tid = await getActiveTabId(__t.boundTabId ?? (args.tabId as number | undefined) ?? tabId);
@@ -1562,6 +1579,7 @@ export function registerDomHandlers(
         return finishSynthetic(deferResult);
       }
       return finishSynthetic(attachDialogHandled(res?.result));
+      }
     },
 
     [DomActions.TYPE]: withPaginationInputHint(async (args, tabId, markInputAttempted) => {

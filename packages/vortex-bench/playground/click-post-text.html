@@ -1,0 +1,90 @@
+<!doctype html><meta charset="utf-8" /><title>详情测试</title>
+<main hidden>
+  <section id="detail">
+    <button id="target">目标</button>
+    <h2>待查看</h2>
+  </section>
+  <section id="other" hidden>
+    <button id="decoy">目标</button>
+    <h2>待查看</h2>
+  </section>
+</main>
+<script type="module">
+  const endpoint = `http://127.0.0.1:${location.hash.slice(1)}`;
+  const { scenario, title } = await (await fetch(endpoint)).json();
+  const doc = crypto.randomUUID();
+  const report = (type, data = {}) =>
+    fetch(endpoint, { method: "POST", keepalive: true, body: JSON.stringify({ type, doc, at: Date.now(), ...data }) });
+  const main = document.querySelector("main");
+  const detail = document.querySelector("#detail");
+  const other = document.querySelector("#other");
+  let leaf = detail.querySelector("h2");
+  other.hidden = !["duplicate", "unrelated"].includes(scenario);
+  await report("load");
+  function ready() {
+    const marker = document.createElement("span");
+    marker.id = "detail-ready";
+    detail.append(marker);
+  }
+  if (location.search) {
+    leaf.textContent = "新文档：" + title;
+    ready();
+  }
+  main.addEventListener("click", (e) => {
+    const id = e.target.id;
+    report("click", { id });
+    if (id !== "target") return;
+    switch (scenario) {
+      case "navigate":
+        location.search = "?new";
+        return;
+      case "unchanged":
+        return;
+      case "unrelated":
+        other.querySelector("h2").textContent = title;
+        return;
+      case "unavailable":
+        leaf.replaceChildren(document.createElement("span"));
+        return;
+      case "missing":
+        leaf.remove();
+        return;
+      case "ambiguous":
+        detail.append(leaf.cloneNode(true));
+        return;
+      case "hidden":
+        leaf.hidden = true;
+        return;
+      case "ancestor":
+        detail.style.opacity = "0";
+        return;
+      case "descendant": {
+        const child = document.createElement("span");
+        child.style.opacity = "0";
+        child.textContent = title;
+        leaf.replaceChildren(child);
+        return;
+      }
+      case "long":
+        leaf.textContent = "😀".repeat(513);
+        return;
+      case "replace": {
+        const replacement = document.createElement("h2");
+        leaf.replaceWith(replacement);
+        leaf = replacement;
+        break;
+      }
+    }
+    function refresh() {
+      leaf.textContent = title;
+      ready();
+      report("fresh", { text: leaf.textContent });
+    }
+    if (scenario === "late") {
+      leaf.textContent = "加载中";
+      setTimeout(refresh, 500);
+    } else refresh();
+  });
+  main.hidden = false;
+  main.id = "fixture-ready";
+</script>

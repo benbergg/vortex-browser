@@ -70,6 +70,10 @@ export const PUBLIC_TOOLS: ToolDef[] = [
             timeout: { type: "number", maximum: MAX_INNER_TIMEOUT_MS },
             force: { type: "boolean" },
             observeEffect: { type: "boolean" },
+            readTextAfterClick: {
+              type: "string",
+              description: "Click only; observe+click same tabId; main hashed ref; unique CSS visible text leaf. Not proof; no retry on read failure.",
+            },
             windowMs: { type: "number" },
             onDialog: { enum: ["accept", "dismiss"] },
             promptText: { type: "string" },

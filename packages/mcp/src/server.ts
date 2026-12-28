@@ -1026,6 +1026,19 @@ export async function handleCallTool(
 
   // target 翻译：@eN / @fNeM → { index, snapshotId, frameId }
   const target = params.target as string | undefined;
+  const actOptions = toolDef.name === "vortex_act" ? params.options as Record<string, unknown> | undefined : undefined;
+  const readCss = actOptions?.readTextAfterClick;
+  const invalidRead = () => ({
+    isError: true,
+    content: [{ type: "text" as const, text: "Error [INVALID_PARAMS]: options.readTextAfterClick requires click, explicit tabId, main-frame hashed observe ref and nonempty CSS; no fingerprint" }],
+  });
+  if (toolDef.name === "vortex_act" && "readTextAfterClick" in params) return invalidRead();
+  if (readCss !== undefined && (
+    params.action !== "click" || typeof readCss !== "string" || !readCss.trim() ||
+    typeof params.tabId !== "number" || typeof target !== "string" || !target.startsWith("@") ||
+    params.selector !== undefined || actOptions?.fingerprint !== undefined ||
+    (params.frameId !== undefined && params.frameId !== 0)
+  )) return invalidRead();
   if (target) {
     try {
       const { resolveTargetParam } = await import("./lib/ref-parser.js");
@@ -1033,14 +1046,19 @@ export async function handleCallTool(
       // 给 resolveTargetParam, 跨 tab/导航 throw STALE_SNAPSHOT。
       const currentTabId =
         typeof params.tabId === "number" ? params.tabId : null;
+      if (readCss !== undefined && (querySnapshotRegistered || activeSnapshotTabId === null)) {
+        return { isError: true, content: [{ type: "text" as const, text: "Error [STALE_SNAPSHOT]: call vortex_observe with explicit tabId before reading after click" }] };
+      }
       const resolved = resolveTargetParam(
         target,
         activeSnapshotId,
         activeSnapshotHash,
         activeSnapshotTabId,
         currentTabId,
-        querySnapshotRegistered,
+        querySnapshotRegistered || readCss !== undefined,
       );
+      // frameRef 翻译会覆盖 frameId，先检查 ref 自身绑定的帧。
+      if (readCss !== undefined && resolved.frameId) return invalidRead();
       delete params.target;
       if (resolved.selector) params.selector = resolved.selector;
       if (resolved.index != null) {
@@ -1102,6 +1120,7 @@ export async function handleCallTool(
     }
     delete params.frameRef;
     params.frameId = parseInt(m[1], 10);
+    if (readCss !== undefined && params.frameId !== 0) return invalidRead();
   }
 
   // ── 可验证确定性重放(FP_ACTIONS 五种动作)──
@@ -1305,7 +1324,13 @@ export async function handleCallTool(
     // 字段)。改用 `JSON.stringify(resp.result, null, 2) ?? "undefined"`:利用
     // JSON.stringify(undefined) 返回 JS undefined(非字符串)的特性,精确把 undefined
     // 渲染成 "undefined"、null 渲染成 "null";falsy 值(0/false/"")不受影响。见已关闭 #35。
-    const resultText = JSON.stringify(resultForTool, null, 2) ?? "undefined";
+    let resultText = JSON.stringify(resultForTool, null, 2) ?? "undefined";
+    if (readCss !== undefined && resultText.length > RESPONSE_SIZE_LIMIT &&
+        resultForTool && typeof resultForTool === "object" && "postText" in resultForTool) {
+      const { postText: _evidence, ...action } = resultForTool;
+      const compact = JSON.stringify({ ...action, postText: { status: "unavailable" } }, null, 2);
+      resultText = compact.length <= RESPONSE_SIZE_LIMIT ? compact : JSON.stringify(action, null, 2);
+    }
     // 自陈跟在载荷之后独立成块:载荷保持可 JSON.parse,截断也先截载荷不吃掉自陈。
     // 前置换行:客户端拼接相邻文本块时不加分隔符,否则会贴成 `}[vortex-diagnosis]`。
     const diagBlock = diagnosis

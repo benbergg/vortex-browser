@@ -31,6 +31,16 @@ afterEach(() => {
 });
 
 describe("ActionRouter 内层 deadline", () => {
+  it("策略检查消耗原始点击预算", async () => {
+    vi.useFakeTimers();
+    const { ActionRouter } = await import("../src/lib/router.js");
+    const { innerDeadlineFor } = await import("@vortex-browser/shared");
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    const router = new ActionRouter({ policyGuard: async () => { clock.mockReturnValue(200); } });
+    router.register("dom.click", async (_, _tab, _req, deadline) => deadline! - performance.now());
+    const response = await router.dispatch({ ...mkReq("dom.click"), policyId: "test" });
+    expect(response.result).toBe(innerDeadlineFor("dom.click", undefined) - 200);
+  });
   it("handler 永不 settle 时在 action 预算内有界失败", async () => {
     vi.useFakeTimers();
     vi.resetModules();

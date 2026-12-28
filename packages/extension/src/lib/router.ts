@@ -13,7 +13,7 @@ import { raceTimeout, TIMED_OUT } from "./race-timeout.js";
 import { ensureSnapshotHydrated } from "./snapshot-store.js";
 import { assertBatchSnapshotTab, assertSnapshotRefDocument, hasSnapshotRefArgs, needsSnapshotHydration } from "./snapshot-ref-guard.js";
 
-type Handler = (args: Record<string, unknown>, tabId?: number, request?: NmRequest) => Promise<unknown>;
+type Handler = (args: Record<string, unknown>, tabId?: number, request?: NmRequest, deadlineAt?: number) => Promise<unknown>;
 type StrictTabRequest = NmRequest & { strictTab?: boolean };
 
 export { TABLESS_ACTIONS };
@@ -94,6 +94,7 @@ export class ActionRouter {
 
     // 内层预算与调用方 timeout 同源推导，防止砍掉自管超时的 handler（如 js.evaluate）
     const budgetMs = innerDeadlineFor(request.tool, request.args?.timeout as number | undefined);
+    const deadlineAt = performance.now() + budgetMs;
     let stoppedAfterTimeout = false;
     const run = async (): Promise<unknown> => {
       if (request.policyId && this.policyGuard) {
@@ -112,7 +113,7 @@ export class ActionRouter {
         if (stoppedAfterTimeout) return TIMED_OUT;
       }
       if (request.batchId && request.tool !== "code.start") this.batchGuard?.(request);
-      return handler(request.args, request.tabId, request);
+      return handler(request.args, request.tabId, request, deadlineAt);
     };
     try {
       const result = await raceTimeout(run(), budgetMs);

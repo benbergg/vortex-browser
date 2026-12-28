@@ -172,7 +172,7 @@ describe("I15: tools/list budget + count + internalized grep", () => {
     defs.map(d => ({ name: d.name, description: d.description, inputSchema: d.schema })),
   );
 
-  it("tools/list UTF-8 字节 ≤ 13500 B (2026-11-20 实测 13423,留 77B buffer)", () => {
+  it("tools/list UTF-8 字节 ≤ 13600 B（含点击附读说明）", () => {
     // ⚠️ 口径（2026-10-24 评审 F2）：必须是 **UTF-8 字节**，不是字符数。
     //   本文件此前用 `payload.length`（字符数）判定，公开 description 里中文占比很高
     //   （中文 3 字节/字）⇒ 字符数明显小于真实字节数，cap 形同虚设：
@@ -226,8 +226,8 @@ describe("I15: tools/list budget + count + internalized grep", () => {
     //      includeResources（+216 B）——公开面此前没声明，模型只能把它们塞进 filter，
     //      filter 形状不对时又被 Object.assign 静默丢弃。压掉这两段等于把该能力
     //      从公开面抹掉（与上面每次调 cap 的理由同型）。
-    //   实测 13423 B，cap 13500 留 77 B 余量。
-    expect(Buffer.byteLength(toolsListPayload, "utf8")).toBeLessThanOrEqual(13500);
+    //   基线 13423 B。点击附读属性占 56 B，安全说明最多 121 B。
+    expect(Buffer.byteLength(toolsListPayload, "utf8")).toBeLessThanOrEqual(13600);
   });
 
   it("公开工具数量 = 24（23 + vortex_sequence 多步序列）", () => {
@@ -343,6 +343,7 @@ describe("I15: tools/list budget + count + internalized grep", () => {
       "vortex_query.maxResults": "tokens 下是每组上限不是总数,评审实测会被误读成全局 40",
       "vortex_query.dimensions": "十个维度名模型无从猜起;且要点明返回体带 available 自陈,否则会把缺席当成页面就是这样",
       "vortex_debug_read.filter": "子字段是 handler 真能力(D16); 盲测复测实测模型把 pattern 嵌进 filter.network,故点明是平铺键",
+      "vortex_act.options.readTextAfterClick": "限定结果选择器与快照身份，避免读失败时重放点击",
       "vortex_act.options.fingerprint": "record/verify 契约必须文档化",
       "vortex_sequence.steps[].target": "序列步骤复用 vortex_act 的 target 语义",
       "vortex_sequence.steps[].value": "序列步骤复用 vortex_act 的 value 语义",
