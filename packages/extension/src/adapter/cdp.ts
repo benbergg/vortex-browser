@@ -74,6 +74,49 @@ export async function clickBBox(
   });
 }
 
+interface ClickGuard {
+  node: string;
+  hit: string;
+  external: boolean;
+}
+
+type ClickDocument = Document & {
+  __vortexClickNodes?: {
+    ids: WeakMap<Element, string>;
+    contains(target: Element, hit: Element): boolean;
+  };
+};
+
+async function verifyMovedHit(tabId: number, documentId: string, selector: string, x: number, y: number, guard: ClickGuard) {
+  const results = await chrome.scripting.executeScript({
+    target: { tabId, documentIds: [documentId] }, world: "MAIN",
+    func: (sel: string, px: number, py: number, before: ClickGuard) => {
+      const state = (document as ClickDocument).__vortexClickNodes;
+      const resolve = (window as any).__vortexDomResolve;
+      const matches: Element[] = resolve.queryAllDeep(sel);
+      const el = matches[0];
+      if (!state || matches.length !== 1 || !el.isConnected || el.ownerDocument !== document || state.ids.get(el) !== before.node) return false;
+      if (!resolve.isEnabled(el)) return "disabled";
+      const hit: Element | null = resolve.deepElementFromPoint(px, py);
+      if (!hit || !resolve.classifyHit(el, hit).ok) return "occluded";
+      // 弹窗遮罩也可能通过 classifyHit；子树外只认可探测时已命中的同一节点。
+      if (state.contains(el, hit) || (before.external && state.ids.get(hit) === before.hit)) return true;
+      return "occluded";
+    },
+    args: [selector, x, y, guard],
+  }).catch((err: unknown) => {
+    console.warn("[vortex.cdp] post-move hit validation failed", err);
+    throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Cannot verify the original document after mouse movement");
+  });
+  const row = results[0];
+  if (results.length !== 1 || row.frameId !== 0 || row.documentId !== documentId) {
+    throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Original document unavailable after mouse movement");
+  }
+  if (row.result === "disabled") throw vtxError(VtxErrorCode.ELEMENT_DISABLED, "Target disabled after mouse movement");
+  if (row.result === "occluded") throw vtxError(VtxErrorCode.ELEMENT_OCCLUDED, "Target covered after mouse movement");
+  if (row.result !== true) throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Target changed after mouse movement");
+}
+
 /**
  * useRealMouse click：page-side 探测元素中心点 → CDP 真鼠标三连击。
  * 抽取自 dom.ts CLICK handler useRealMouse 分支（v0.5.0 spec L99-205 区域）。
@@ -90,7 +133,7 @@ export async function cdpClickElement(
   // force=true skips occlusion check (ELEMENT_OCCLUDED only); disabled/detached/not_found/ambiguous still apply
   // observeEffect: GAP-G(N0062) 效果信号采集，需 caller 预注入 click-effect 模块；opt-in，默认关
   // onDialog/promptText: dialog 应答策略，arm 后 CDP 点击触发的 confirm/prompt 按此策略应答
-  options: { force?: boolean; observeEffect?: boolean; windowMs?: number; onDialog?: string; promptText?: string | null; pagination?: { snapshotId: string; nodeIndex: number }; deadlineAt?: number } = {},
+  options: { force?: boolean; observeEffect?: boolean; windowMs?: number; onDialog?: string; promptText?: string | null; pagination?: { snapshotId: string; nodeIndex: number }; guardDocumentId?: string; deadlineAt?: number } = {},
 ): Promise<{
   success: true;
   element: { tag: string; text?: string };
@@ -100,17 +143,17 @@ export async function cdpClickElement(
   effect?: ClickEffect;
   dialogs?: Array<{ type: string; message: string }>;
 }> {
-  const { force = false, observeEffect = false, windowMs, onDialog, promptText, pagination, deadlineAt } = options;
+  const { force = false, observeEffect = false, windowMs, onDialog, promptText, pagination, guardDocumentId, deadlineAt } = options;
   // page-side 探测（与原 dom.ts useRealMouse 分支 L106-169 完全一致，逐行复制 func 字面量）
   const rectRes = await nativePageQuery<{
-    result?: { x: number; y: number; tag: string; text?: string };
+    result?: { x: number; y: number; tag: string; text?: string; guard?: ClickGuard };
     error?: string;
     errorCode?: string;
     extras?: Record<string, unknown>;
   }>(
     tabId,
     frameId,
-    (sel: string, force: boolean, page?: { snapshotId: string; nodeIndex: number }) => {
+    (sel: string, force: boolean, page?: { snapshotId: string; nodeIndex: number } | null, guarded = false) => {
       try {
         const captured: Element | null = page ? (window as any).__vortexPageSnapshots?.[page.snapshotId]?.validate?.(page.nodeIndex, sel, true) ?? null : null;
         if (page && !captured) return { errorCode: "STALE_SNAPSHOT", error: "Page changed since the snapshot was captured" };
@@ -192,8 +235,30 @@ export async function cdpClickElement(
             };
           }
         }
+        let guard: ClickGuard | undefined;
+        if (guarded && topEl) {
+          const state = (document as ClickDocument).__vortexClickNodes ??= {
+            ids: new WeakMap<Element, string>(),
+            contains(target: Element, hit: Element) {
+              for (let n: Node | null = hit; n; n = (n as Element).assignedSlot ?? n.parentNode ?? (n as ShadowRoot).host) {
+                if (n === target) return true;
+              }
+              return false;
+            },
+          };
+          const id = (node: Element) => {
+            let value = state.ids.get(node);
+            if (!value) {
+              value = crypto.getRandomValues(new Uint32Array(4)).join("-");
+              state.ids.set(node, value);
+            }
+            return value;
+          };
+          guard = { node: id(el), hit: id(topEl), external: !state.contains(el, topEl) };
+        }
         return {
           result: {
+            ...(guard ? { guard } : {}),
             x: cxInner,
             y: cyInner,
             tag: el.tagName.toLowerCase(),
@@ -204,12 +269,13 @@ export async function cdpClickElement(
         return { error: err instanceof Error ? err.message : String(err) };
       }
     },
-    pagination ? [selector, force, pagination] : [selector, force],
+    pagination ? [selector, force, pagination] : guardDocumentId ? [selector, force, null, true] : [selector, force],
   );
 
   if (rectRes?.error) mapPageError(rectRes, selector);
 
-  const { x: cx, y: cy, tag, text } = rectRes.result!;
+  const { x: cx, y: cy, tag, text, guard } = rectRes.result!;
+  if (guardDocumentId && !guard) throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Missing click target identity");
   // 提前算 1 次 iframe offset，给 dispatch + return 共用（避免两次 round-trip + race）
   // 传 debuggerMgr 启用 CDP 兜底：DOM 够不到 shadow 内嵌 iframe 时(如 oopif-in-csr
   // 跨源 iframe ⊂ closed shadow)经 CDP 穿 shadow 拿 offset，否则 realMouse 点空。
@@ -307,8 +373,13 @@ export async function cdpClickElement(
         console.warn("[vortex.cdp] pagination hit validation failed", err);
       }
       if (!valid || !getSnapshotEntry(pagination.snapshotId)) throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Cannot verify the captured target and its frame chain at the mouse position; the page may have changed or the frame may be inaccessible");
+    } : guardDocumentId && guard ? async () => {
+      await verifyMovedHit(tabId, guardDocumentId, selector, px, py, guard);
+      if (deadlineAt !== undefined && performance.now() >= deadlineAt) {
+        throw vtxError(VtxErrorCode.TIMEOUT, "Click dispatch deadline expired after mouse movement");
+      }
     } : undefined, () => {
-      // attach 和分页校验可能耗尽预算。只拦首次派发，不中断已开始的按下/释放。
+      // 首次派发前判期，按下后不中断释放。
       if (deadlineAt !== undefined && performance.now() >= deadlineAt) {
         throw vtxError(VtxErrorCode.TIMEOUT, "Click dispatch deadline expired");
       }
@@ -346,7 +417,7 @@ export async function cdpClickElement(
   } catch (err) {
     // 即便 click 抛错也 disarm；保留主错误并报告清理失败。
     try { await readDialogCapturedAndDisarmCdp(tabId, frameId); } catch (cleanupError) { console.error("[vortex.cdp] dialog cleanup failed after click error", cleanupError); }
-    if (!pagination || !inputAttempted) throw err;
+    if ((!pagination && !guardDocumentId) || !inputAttempted) throw err;
     const message = err instanceof Error ? err.message : String(err);
     const code = message.includes("No tab") ? VtxErrorCode.TAB_NOT_FOUND
       : message.includes("Cannot access") ? VtxErrorCode.PERMISSION_DENIED : VtxErrorCode.JS_EXECUTION_ERROR;

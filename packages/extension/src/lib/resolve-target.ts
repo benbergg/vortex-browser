@@ -12,6 +12,7 @@ export interface ResolvedTarget {
   boundFrameId?: number;
   /** 捕获时目标所属 frame 的 documentId；快照持久化/导航校验用 */
   boundDocumentId?: string;
+  fromObserve?: true;
   /** stale 选择器自愈用；仅 index 路径且 snapshot 存了 role/name 时有值。@since v0.10 */
   descriptor?: { role?: string; name: string };
   pagination?: { snapshotId: string; nodeIndex: number };
@@ -72,6 +73,7 @@ export function resolveTarget(args: Record<string, unknown>, allowPagination = f
     return {
       selector: hit.selector,
       boundTabId: entry.tabId,
+      ...(entry.fromObserve ? { fromObserve: true as const } : {}),
       // 跨 frame snapshot 时 element.frameId 才是权威；回退到 entry.frameId（兼容旧单 frame snapshot）
       boundFrameId,
       ...(boundDocumentId ? { boundDocumentId } : {}),

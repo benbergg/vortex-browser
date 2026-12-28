@@ -51,13 +51,17 @@ function fixture() {
       },
     },
     scripting: {
-      async executeScript({ func, args }: { func: unknown; args?: unknown[] }) {
+      async executeScript({ func, args, target }: { func: unknown; args?: unknown[]; target: chrome.scripting.InjectionTarget }) {
+        if (target.documentIds?.[0] === 'original') {
+          const valid = await validate();
+          return [{ documentId: valid ? 'original' : 'next', frameId: 0, result: true }];
+        }
         if (func === DOM_CLICK_PAGE_FUNC) {
           const defer = args?.[1] === true;
           scripts.push(defer);
           return [{ result: { result: defer ? { deferToCdp: true } : { success: true } } }];
         }
-        if (args?.[0] === "#go") return [{ result: { result: { x: 20, y: 10, tag: "button" } } }];
+        if (args?.[0] === "#go") return [{ result: { result: { x: 20, y: 10, tag: "button", guard: { node: 'a', hit: 'a', external: false } } } }];
         if (args?.[0] === "page") return [{ result: await validate() }];
         if (args?.[0] === "dismiss") dialogs.push("arm");
         else if (!args) dialogs.push("disarm");
@@ -138,6 +142,25 @@ it("checks equality after the paginated pre-dispatch validation", async () => {
   await expect(result).rejects.toMatchObject(expired);
   expect(f.mouse).toEqual([]);
   expect(f.dialogs).toEqual(["arm", "disarm"]);
+});
+
+it.each(['timeout', 'navigation', 'injection'] as const)('never presses after post-move %s', async mode => {
+  const f = fixture();
+  f.validate.mockImplementationOnce(async () => {
+    if (mode === 'timeout') vi.advanceTimersByTime(10);
+    else if (mode === 'navigation') return false;
+    else throw new Error('Injection failed');
+    return true;
+  });
+  const click = cdpClickElement(f.manager, 42, 0, '#go', {
+    guardDocumentId: 'original', deadlineAt: performance.now() + 10,
+  });
+  await expect(click).rejects.toMatchObject({
+    code: mode === 'timeout' ? 'TIMEOUT' : 'STALE_SNAPSHOT',
+    extra: { context: { extras: { actionMayHaveExecuted: true } } },
+  });
+  expect(f.mouse).toEqual(['mouseMoved']);
+  expect(f.dialogs).toEqual(['arm', 'disarm']);
 });
 
 it("keeps the on-time busy fallback and diagnosis", async () => {

@@ -1457,6 +1457,12 @@ export function registerDomHandlers(
         };
       };
 
+      const cdpBinding = () => {
+        if (__t.pagination) return { pagination: __t.pagination };
+        if (!__t.fromObserve || (frameId ?? 0) !== 0 || args.force === true) return {};
+        if (!__t.boundDocumentId) throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Missing snapshot document identity");
+        return { guardDocumentId: __t.boundDocumentId };
+      };
       const cdpClickPath = async (): Promise<unknown> => {
         // 预加载 dom-resolve,使 cdpClickElement 的 page-side 探测能经
         // __vortexDomResolve 穿 open shadow + 走门同款 isEnabled——与同步路径一致,
@@ -1471,7 +1477,7 @@ export function registerDomHandlers(
           windowMs,
           onDialog: args.onDialog as string | undefined,
           promptText: (args.promptText as string | undefined) ?? null,
-          ...(__t.pagination ? { pagination: __t.pagination } : {}),
+          ...cdpBinding(),
         }));
         return withGateEvidence(cdpResult as object, __heal);
       };
@@ -1569,7 +1575,7 @@ export function registerDomHandlers(
             windowMs,
             onDialog: args.onDialog as string | undefined,
             promptText: (args.promptText as string | undefined) ?? null,
-            ...(__t.pagination ? { pagination: __t.pagination } : {}),
+            ...cdpBinding(),
           }));
         } catch (err) {
           const warning = "Action may have been executed; check the page state before deciding whether another action is needed; do not retry directly.";

@@ -33,6 +33,7 @@ export interface SnapshotEntry {
   /** 向后兼容字段：单 frame snapshot 的 frameId hint；多 frame 时忽略，按 element.frameId 路由 */
   frameId?: number;
   capturedAt: number;
+  fromObserve?: true;
   pagination?: boolean;
   elements: SnapshotElement[];
   /** frameId → 捕获时 documentId，元素级缺失时的兜底文档身份。 */
@@ -117,6 +118,7 @@ function parseSnapshotEntry(raw: unknown): SnapshotEntry | null {
     capturedAt: e.capturedAt,
     elements,
     ...(typeof e.frameId === "number" ? { frameId: e.frameId } : {}),
+    ...(e.fromObserve === true ? { fromObserve: true } : {}),
     ...(e.pagination === true ? { pagination: true } : {}),
     ...(documents ? { documents } : {}),
   };

@@ -6144,7 +6144,7 @@ offScreenActionable: e.offScreenActionable,
           }))) {
         throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Document ownership changed before snapshot publication");
       }
-      setSnapshot(snapshotId, { tabId: tid, frameId: isSingleFrame ? framesOut[0].frameId : undefined, capturedAt,
+      setSnapshot(snapshotId, { tabId: tid, frameId: isSingleFrame ? framesOut[0].frameId : undefined, capturedAt, fromObserve: true,
         ...(paginate ? { pagination: true } : {}),
         ...(Object.keys(documents).length ? { documents } : {}),
         elements: elementMap });

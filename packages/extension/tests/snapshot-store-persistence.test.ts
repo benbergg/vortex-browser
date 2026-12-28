@@ -62,6 +62,20 @@ describe("snapshot-store persistence", () => {
     expect(storeB.getSnapshotEntry("snap_p1")).toEqual(entry);
   });
 
+  it("restores only explicit observe provenance, not query or legacy snapshots", async () => {
+    installSessionStorage({
+      [`${PREFIX}snap_observed`]: sampleEntry({ fromObserve: true }),
+      [`${PREFIX}snap_old`]: sampleEntry(),
+      [`${PREFIX}snap_other`]: { ...sampleEntry(), fromObserve: "true" },
+    });
+    const store = await freshStore();
+    await store.ensureSnapshotHydrated();
+    const { resolveTarget } = await import("../src/lib/resolve-target.js");
+    for (const snapshotId of ["snap_observed", "snap_old", "snap_other"]) {
+      expect(resolveTarget({ snapshotId, index: 0 }).fromObserve).toBe(snapshotId === "snap_observed" ? true : undefined);
+    }
+  });
+
   it("drops expired entries on hydration and removes their storage keys", async () => {
     const expired = sampleEntry({ capturedAt: Date.now() - 61_000 });
     const live = sampleEntry();
