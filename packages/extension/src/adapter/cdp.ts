@@ -90,7 +90,7 @@ export async function cdpClickElement(
   // force=true skips occlusion check (ELEMENT_OCCLUDED only); disabled/detached/not_found/ambiguous still apply
   // observeEffect: GAP-G(N0062) 效果信号采集，需 caller 预注入 click-effect 模块；opt-in，默认关
   // onDialog/promptText: dialog 应答策略，arm 后 CDP 点击触发的 confirm/prompt 按此策略应答
-  options: { force?: boolean; observeEffect?: boolean; windowMs?: number; onDialog?: string; promptText?: string | null; pagination?: { snapshotId: string; nodeIndex: number } } = {},
+  options: { force?: boolean; observeEffect?: boolean; windowMs?: number; onDialog?: string; promptText?: string | null; pagination?: { snapshotId: string; nodeIndex: number }; deadlineAt?: number } = {},
 ): Promise<{
   success: true;
   element: { tag: string; text?: string };
@@ -100,7 +100,7 @@ export async function cdpClickElement(
   effect?: ClickEffect;
   dialogs?: Array<{ type: string; message: string }>;
 }> {
-  const { force = false, observeEffect = false, windowMs, onDialog, promptText, pagination } = options;
+  const { force = false, observeEffect = false, windowMs, onDialog, promptText, pagination, deadlineAt } = options;
   // page-side 探测（与原 dom.ts useRealMouse 分支 L106-169 完全一致，逐行复制 func 字面量）
   const rectRes = await nativePageQuery<{
     result?: { x: number; y: number; tag: string; text?: string };
@@ -307,7 +307,13 @@ export async function cdpClickElement(
         console.warn("[vortex.cdp] pagination hit validation failed", err);
       }
       if (!valid || !getSnapshotEntry(pagination.snapshotId)) throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Cannot verify the captured target and its frame chain at the mouse position; the page may have changed or the frame may be inaccessible");
-    } : undefined, () => { inputAttempted = true; });
+    } : undefined, () => {
+      // attach 和分页校验可能耗尽预算。只拦首次派发，不中断已开始的按下/释放。
+      if (deadlineAt !== undefined && performance.now() >= deadlineAt) {
+        throw vtxError(VtxErrorCode.TIMEOUT, "Click dispatch deadline expired");
+      }
+      inputAttempted = true;
+    });
 
     let effect: ClickEffect | undefined;
     if (observeEffect && effectToken) {

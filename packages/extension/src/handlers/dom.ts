@@ -1465,6 +1465,7 @@ export function registerDomHandlers(
         if (observeEffect) await loadPageSideModule(tid, frameId, "click-effect");
         await validatePagination();
         const cdpResult = attachDialogHandled(await cdpClickElement(debuggerMgr, tid, frameId, selector, {
+          deadlineAt,
           force: args.force as boolean | undefined,
           observeEffect,
           windowMs,
@@ -1512,6 +1513,9 @@ export function registerDomHandlers(
       // deferToCdp(不合成点击)→ handler 改走 CDP trusted。
       const runSyntheticClick = async (cdpAvailable: boolean, withEffect: boolean) => {
       if (__t.pagination) await validatePagination();
+      if (degradeNote !== null && deadlineAt !== undefined && performance.now() >= deadlineAt) {
+        throw vtxError(VtxErrorCode.TIMEOUT, "Click dispatch deadline expired");
+      }
       let results: chrome.scripting.InjectionResult[];
       try {
         results = await chrome.scripting.executeScript({
@@ -1559,6 +1563,7 @@ export function registerDomHandlers(
         let deferResult: unknown;
         try {
           deferResult = attachDialogHandled(await cdpClickElement(debuggerMgr, tid, frameId, selector, {
+            deadlineAt,
             force: args.force as boolean | undefined,
             observeEffect: effectOn,
             windowMs,
