@@ -133,7 +133,7 @@ export async function cdpClickElement(
   // force=true skips occlusion check (ELEMENT_OCCLUDED only); disabled/detached/not_found/ambiguous still apply
   // observeEffect: GAP-G(N0062) 效果信号采集，需 caller 预注入 click-effect 模块；opt-in，默认关
   // onDialog/promptText: dialog 应答策略，arm 后 CDP 点击触发的 confirm/prompt 按此策略应答
-  options: { force?: boolean; observeEffect?: boolean; windowMs?: number; onDialog?: string; promptText?: string | null; pagination?: { snapshotId: string; nodeIndex: number }; guardDocumentId?: string; deadlineAt?: number } = {},
+  options: { force?: boolean; observeEffect?: boolean; windowMs?: number; onDialog?: string; promptText?: string | null; pagination?: { snapshotId: string; nodeIndex: number }; guardDocumentId?: string; checkFrameOwner?: boolean; deadlineAt?: number } = {},
 ): Promise<{
   success: true;
   element: { tag: string; text?: string };
@@ -151,14 +151,14 @@ export async function cdpClickElement(
     ? { armed: true, until: 0, answer: dlgAnswer, promptText: promptText ?? null, captured: [] }
     : null;
   const rectRes = await nativePageQuery<{
-    result?: { x: number; y: number; tag: string; text?: string; guard?: ClickGuard };
+    result?: { x: number; y: number; tag: string; text?: string; guard?: ClickGuard; topPoint?: { x: number; y: number } };
     error?: string;
     errorCode?: string;
     extras?: Record<string, unknown>;
   }>(
     tabId,
     frameId,
-    (sel: string, force: boolean, page?: { snapshotId: string; nodeIndex: number } | null, guarded = false, policy?: typeof probePolicy) => {
+    (sel: string, force: boolean, page?: { snapshotId: string; nodeIndex: number } | null, guarded = false, policy?: typeof probePolicy, checkFrameOwner = false) => {
       try {
         const captured: Element | null = page ? (window as any).__vortexPageSnapshots?.[page.snapshotId]?.validate?.(page.nodeIndex, sel, true) ?? null : null;
         if (page && !captured) return { errorCode: "STALE_SNAPSHOT", error: "Page changed since the snapshot was captured" };
@@ -240,6 +240,36 @@ export async function cdpClickElement(
             };
           }
         }
+        // 同 URL 的兄弟帧不能靠 src 区分。只在同源直属帧内换算并核对实际宿主。
+        let topPoint: { x: number; y: number } | undefined;
+        if (checkFrameOwner && window.parent === window.top) {
+          let parentDoc: Document | undefined;
+          try {
+            parentDoc = window.parent.document;
+          } catch (error) {
+            // 跨源仍走原有偏移查询。
+            if (!(error instanceof DOMException && error.name === "SecurityError")) throw error;
+          }
+          if (parentDoc) {
+            const owner = window.frameElement;
+            if (!owner?.isConnected || owner.ownerDocument !== parentDoc) {
+              return { errorCode: "STALE_SNAPSHOT", error: "Target frame is no longer attached" };
+            }
+            const bounds = owner.getBoundingClientRect();
+            const x = bounds.left + owner.clientLeft + cxInner;
+            const y = bounds.top + owner.clientTop + cyInner;
+            let hit = parentDoc.elementFromPoint(x, y);
+            while (hit?.shadowRoot) {
+              const inner = hit.shadowRoot.elementFromPoint(x, y);
+              if (!inner || inner === hit) break;
+              hit = inner;
+            }
+            if (hit !== owner) {
+              return { errorCode: "ELEMENT_OCCLUDED", error: "Click point does not hit the target iframe" };
+            }
+            topPoint = { x, y };
+          }
+        }
         let guard: ClickGuard | undefined;
         if (guarded && topEl) {
           const state = (document as ClickDocument).__vortexClickNodes ??= {
@@ -263,6 +293,7 @@ export async function cdpClickElement(
         }
         const result = {
           ...(guard ? { guard } : {}),
+          ...(topPoint ? { topPoint } : {}),
           x: cxInner,
           y: cyInner,
           tag: el.tagName.toLowerCase(),
@@ -274,19 +305,28 @@ export async function cdpClickElement(
         return { error: err instanceof Error ? err.message : String(err) };
       }
     },
-    pagination ? [selector, force, pagination] : guardDocumentId ? [selector, force, null, true, probePolicy] : [selector, force],
+    pagination ? [selector, force, pagination]
+      : guardDocumentId ? [selector, force, null, true, probePolicy]
+      : options.checkFrameOwner ? [selector, force, null, false, null, true]
+      : [selector, force],
   );
 
   if (rectRes?.error) mapPageError(rectRes, selector);
 
-  const { x: cx, y: cy, tag, text, guard } = rectRes.result!;
+  const { x: cx, y: cy, tag, text, guard, topPoint } = rectRes.result!;
   if (guardDocumentId && !guard) throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Missing click target identity");
   // 提前算 1 次 iframe offset，给 dispatch + return 共用（避免两次 round-trip + race）
   // 传 debuggerMgr 启用 CDP 兜底：DOM 够不到 shadow 内嵌 iframe 时(如 oopif-in-csr
   // 跨源 iframe ⊂ closed shadow)经 CDP 穿 shadow 拿 offset，否则 realMouse 点空。
-  const { x: ox, y: oy } = await getIframeOffset(tabId, frameId, debuggerMgr);
-  const px = cx + ox;
-  const py = cy + oy;
+  let px = cx, py = cy;
+  if (topPoint) {
+    px = topPoint.x;
+    py = topPoint.y;
+  } else {
+    const offset = await getIframeOffset(tabId, frameId, debuggerMgr);
+    px += offset.x;
+    py += offset.y;
+  }
 
   // GAP-G(N0062): 派发前启动效果信号采集。begin/end 是 clickBBox 前后两次独立 pageQuery,
   // observer 实例存 window.__vortexClickEffect._pending[token] 跨两次调用存活,正好覆盖

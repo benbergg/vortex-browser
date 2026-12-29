@@ -1459,7 +1459,8 @@ export function registerDomHandlers(
 
       const cdpBinding = () => {
         if (__t.pagination) return { pagination: __t.pagination };
-        if (!__t.fromObserve || (frameId ?? 0) !== 0 || args.force === true) return {};
+        if (!__t.fromObserve || args.force === true) return {};
+        if ((frameId ?? 0) !== 0) return { checkFrameOwner: true };
         if (!__t.boundDocumentId) throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Missing snapshot document identity");
         return { guardDocumentId: __t.boundDocumentId };
       };

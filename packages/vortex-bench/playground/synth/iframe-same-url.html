@@ -1,0 +1,51 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Vortex iframe click smoke</title>
+<style>
+  body { margin: 0; display: flex; gap: 24px; }
+  iframe { width: 200px; height: 120px; border: 0; }
+  .border iframe { border: 5px solid navy; }
+  .covered iframe:first-of-type { position: absolute; left: 64px; z-index: 1; }
+  button { margin: 24px; width: 144px; height: 64px; }
+</style>
+<body>
+<script>
+  const params = new URLSearchParams(location.search);
+  if (params.has('child')) {
+    document.body.append(document.createElement('button'));
+  } else {
+    const events = [];
+    const frames = [];
+    const covered = params.has('covered');
+    document.body.className = covered ? 'covered' : params.has('border') ? 'border' : '';
+    const names = params.has('single') ? ['B'] : params.has('reverse') ? ['B', 'A'] : ['A', 'B'];
+    for (const name of names) {
+      const owner = document.createElement('iframe');
+      owner.src = '?child';
+      owner.onload = () => {
+        const doc = owner.contentDocument;
+        const button = doc.querySelector('button');
+        button.textContent = `Probe ${name}`;
+        for (const type of ['mousedown', 'click']) {
+          doc.addEventListener(type, event => {
+            events.push({ type, frame: name, button: event.target === button, trusted: event.isTrusted });
+          }, true);
+        }
+        frames.push({ owner, doc, button, name });
+      };
+      document.body.append(owner);
+    }
+    window.probeResult = () => ({
+      ready: frames.length === names.length && frames.every(({ owner, doc, button, name }) => {
+        const r = owner.getBoundingClientRect();
+        const b = button.getBoundingClientRect();
+        const x = b.left + b.width / 2, y = b.top + b.height / 2;
+        const expected = covered && name === 'B' ? document.querySelector('iframe') : owner;
+        return doc.location.href === new URL('?child', location.href).href &&
+          doc.defaultView.frameElement === owner && doc.elementFromPoint(x, y) === button &&
+          document.elementFromPoint(r.left + owner.clientLeft + x, r.top + owner.clientTop + y) === expected;
+      }), events
+    });
+  }
+</script>
+</body>
