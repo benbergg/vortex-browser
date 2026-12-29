@@ -131,6 +131,34 @@ describe("ancestorContextText(jsdom 真 DOM)", () => {
     expect(ancestorContextText(row)).toBe("13:22:01 ERROR order not found");
   });
 
+  it("先剔除隐藏子树，再截断可见行号", () => {
+    const row = mk(`<div><span style="display:none"><b>${"藏".repeat(220)}</b></span><span style="opacity:0"><b>透明</b></span>LOG-42<button>复制此行</button></div>`);
+    expect(ancestorContextText(row)).toBe("LOG-42");
+  });
+
+  it("visibility 只过滤隐藏文本，保留恢复可见的子元素和视觉可见的 aria-hidden", () => {
+    const row = mk(`<div><span style="visibility:hidden">隐藏<b style="visibility:visible">日志</b></span><span style="visibility:collapse">折叠</span><span aria-hidden="true">LOG-42</span></div>`);
+    expect(ancestorContextText(row)).toBe("日志 LOG-42");
+  });
+
+  it("掩码和隐藏文本不能作为区分两行的依据", () => {
+    // jsdom 不解析 -webkit-text-security，仅补足该属性；真实掩码另由 Chrome 夹具验证。
+    const computed = dom.window.getComputedStyle.bind(dom.window);
+    dom.window.getComputedStyle = el => {
+      const style = computed(el);
+      if (el.getAttribute("style") === "-webkit-text-security:disc") {
+        const read = style.getPropertyValue.bind(style);
+        style.getPropertyValue = name => name === "-webkit-text-security" ? "disc" : read(name);
+      }
+      return style;
+    };
+    const rows = ["A", "B"].map(key => ancestorContextText(mk(
+      `<div><span hidden>${key}</span><span style="-webkit-text-security:disc">密${key}</span>同一行</div>`,
+    )));
+    expect(rows).toEqual(["同一行", "同一行"]);
+    expect(pickDistinguishingContext([rows[0]], [[rows[1]]], "复制此行")).toBeUndefined();
+  });
+
   it("纯文本节点原样保留", () => {
     expect(ancestorContextText(mk(`<div>订单 A</div>`))).toBe("订单 A");
   });

@@ -599,25 +599,28 @@ export const DUP_ANCESTOR_TEXT_MAX = 200;
  * 副本,改一处须同步另一处,源码锁守护。
  */
 export function ancestorContextText(anc: Element): string {
-  let out = "";
-  try {
-    const clone = anc.cloneNode(true) as Element;
-    for (const c of Array.from(
-      clone.querySelectorAll("a[href],button,input,select,textarea,[role=button]"),
-    )) c.remove();
-    const parts: string[] = [];
-    const walk = (n: Node): void => {
-      const kids = n.childNodes;
-      for (let i = 0; i < kids.length; i++) {
-        const c = kids[i];
-        if (c.nodeType === 3) parts.push(c.nodeValue ?? "");
-        else if (c.nodeType === 1) { parts.push(" "); walk(c); parts.push(" "); }
+  const view = anc.ownerDocument.defaultView!;
+  const parts: string[] = [];
+  const walk = (el: Element): void => {
+    const style = view.getComputedStyle(el);
+    if (style.display === "none" || style.opacity === "0") return;
+    const visible = style.visibility !== "hidden" && style.visibility !== "collapse";
+    const kids = el.childNodes;
+    for (let i = 0; i < kids.length; i++) {
+      const c = kids[i];
+      if (c.nodeType === 3 && visible) {
+        const slot = (c as Text).assignedSlot;
+        const mask = (slot ? view.getComputedStyle(slot) : style).getPropertyValue("-webkit-text-security");
+        if (!mask || mask === "none") parts.push(c.nodeValue ?? "");
+      } else if (c.nodeType === 1 && !(c as Element).matches("a[href],button,input,select,textarea,[role=button]")) {
+        parts.push(" ");
+        walk(c as Element);
+        parts.push(" ");
       }
-    };
-    walk(clone);
-    out = parts.join("").replace(/\s+/g, " ").trim().slice(0, DUP_ANCESTOR_TEXT_MAX);
-  } catch { out = ""; }
-  return out;
+    }
+  };
+  walk(anc);
+  return parts.join("").replace(/\s+/g, " ").trim().slice(0, DUP_ANCESTOR_TEXT_MAX);
 }
 
 /**
@@ -4065,8 +4068,7 @@ const INTERACTIVE_SELECTORS = [
             }
             return undefined;
           }
-          // 祖先文本:克隆后移除交互后代,避免同行兄弟按钮名混进上下文。
-          // 克隆有成本,故只对重名成员算,且缓存同一祖先的结果。
+          // 在原节点上读取样式，隐藏文本不占用行上下文预算。仅计算重名组并复用同一祖先结果。
           const __ancCache = new Map<Element, string>();
           const __ancText = (anc: Element): string => {
             const hit = __ancCache.get(anc);
@@ -4076,13 +4078,21 @@ const INTERACTIVE_SELECTORS = [
             let out = "";
             try {
               const parts: string[] = [];
-              const walk = (n: Node): void => {
-                const kids = n.childNodes;
+              const walk = (el: Element): void => {
+                const style = getComputedStyle(el);
+                if (style.display === "none" || style.opacity === "0") return;
+                // visibility 可被后代恢复，只过滤当前元素的直属文本。
+                const visible = style.visibility !== "hidden" && style.visibility !== "collapse";
+                const kids = el.childNodes;
                 for (let i = 0; i < kids.length; i++) {
                   if (Date.now() >= deadline) __vtxFail("TIMEOUT", "Observe deadline expired");
                   const c = kids[i];
-                  if (c.nodeType === 3 && !maskedTextNode(c)) parts.push(c.nodeValue ?? "");
-                  else if (c.nodeType === 1 && !(c as Element).matches("a[href],button,input,select,textarea,[role=button]")) { parts.push(" "); walk(c); parts.push(" "); }
+                  if (c.nodeType === 3 && visible && !maskedTextNode(c)) parts.push(c.nodeValue ?? "");
+                  else if (c.nodeType === 1 && !(c as Element).matches("a[href],button,input,select,textarea,[role=button]")) {
+                    parts.push(" ");
+                    walk(c as Element);
+                    parts.push(" ");
+                  }
                 }
               };
               walk(anc);

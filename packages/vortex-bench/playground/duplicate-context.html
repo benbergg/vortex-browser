@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>日志列表</title>
+<style>.mask { -webkit-text-security: disc; }</style>
+<div><span hidden>HXQK</span><span>LOG-17</span> <span class="mask">MZPT</span> <button>复制此行</button></div>
+<div><span hidden>HXVN</span><span>LOG-42</span> <span class="mask">MZRB</span> <button>复制此行</button></div>
+<script>
+  const params = new URLSearchParams(location.search);
+  const hidden = params.has('hidden');
+  if (params.has('dense')) {
+    const template = document.querySelector('div');
+    document.querySelectorAll('div').forEach(row => row.remove());
+    for (let i = 0; i < 20; i++) {
+      const row = template.cloneNode(true);
+      const [prefix, label, mask, button] = row.children;
+      const key = 'KQHWCTJXAMZFBPVUSRYN'[i];
+      prefix.textContent = 'HX_' + key;
+      mask.textContent = 'MZ_' + key;
+      label.textContent = `LOG-${33 + i}`;
+      label.className = 'label';
+      button.id = 'copy-' + key;
+      document.body.append(row);
+    }
+  }
+  if (params.has('reverse')) {
+    for (const row of document.querySelectorAll('div')) document.body.prepend(row);
+  }
+  const events = [];
+  for (const row of document.querySelectorAll('div')) {
+    const [prefix, label] = row.children;
+    if (hidden) prefix.textContent = prefix.textContent.padEnd(80, 'x');
+    else prefix.remove();
+    row.querySelector('button').addEventListener('click', event => {
+      events.push({ row: label.textContent, isTrusted: event.isTrusted });
+      document.body.dataset.clicks = JSON.stringify(events);
+    });
+  }
+  document.body.dataset.clicks = '[]';
+</script>
