@@ -164,6 +164,34 @@ describe("六个真实 handler 的 DTO→host→VtxError.message 链路", () => 
     } as Record<string, unknown>)[action]);
   });
 
+  it.each([true, false])("type 写入前核对聚焦后的匹配数量（新增匹配：%s）", async (addMatch) => {
+    const { document } = dom.window;
+    document.body.innerHTML = `<input value="B"><input class="entry" value="A">`;
+    const [b, a] = Array.from(document.querySelectorAll("input"));
+    a.getBoundingClientRect = elements[0].getBoundingClientRect;
+    (dom.window as any).__vortexDomResolve.queryAllDeep = (sel: string) => Array.from(document.querySelectorAll(sel));
+    for (const key of ["HTMLInputElement", "HTMLTextAreaElement", "KeyboardEvent", "InputEvent", "Event"] as const) {
+      vi.stubGlobal(key, dom.window[key]);
+    }
+    const events: string[] = [];
+    for (const name of ["keydown", "keypress", "keyup", "input", "change"]) {
+      b.addEventListener(name, () => events.push(name));
+    }
+    if (addMatch) a.addEventListener("focus", () => b.classList.add("entry"));
+    const router = new ActionRouter();
+    registerDomHandlers(router, { attach: vi.fn(), sendCommand: vi.fn() } as never);
+    const response = await router.dispatch({
+      type: "tool_request", tool: DomActions.TYPE, args: { selector: ".entry", text: "NEW" }, requestId: "focus",
+    });
+    expect([a.value, b.value, events]).toEqual([addMatch ? "A" : "NEW", "B", []]);
+    if (addMatch) {
+      expect(response.error?.code).toBe("SELECTOR_AMBIGUOUS");
+      expect(response.error?.context?.extras).toMatchObject({ matchCount: 2 });
+    } else {
+      expect(response.result).toMatchObject({ success: true, value: "NEW" });
+    }
+  });
+
   it("真实注入函数只查询一次；第六个出口仍只使用 light DOM", async () => {
     let deepQueries = 0;
     let lightQueries = 0;

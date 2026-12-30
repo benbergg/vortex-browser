@@ -1758,6 +1758,14 @@ export function registerDomHandlers(
             if (els.length === 0) {
               return { errorCode: "ELEMENT_NOT_FOUND", error: `Element not found: ${sel}` };
             }
+            // 探测时的 focus 可能使其他输入框也匹配，不能直接改写首项。
+            if (els.length > 1) {
+              return {
+                errorCode: "SELECTOR_AMBIGUOUS",
+                error: `Selector "${sel}" matched ${els.length} elements`,
+                extras: { matchCount: els.length },
+              };
+            }
             const el = els[0] as HTMLInputElement;
             inputStarted = true;
             el.focus();
