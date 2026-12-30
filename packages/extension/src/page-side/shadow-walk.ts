@@ -62,7 +62,11 @@ export function isEnabledElement(el: Element): boolean {
     // inert 子树:元素及后代不可聚焦/不可点(浏览器层禁用交互),但 checkVisibility
     // 默认不计 inert → act 点击静默无效。同 fieldset[disabled] 级联,判非交互让门/
     // 探测一致报 DISABLED 而非静默挂超时(2026-06-04 审计)。
-    if (el.closest("[inert]")) return false;
+    const inertRoot = el.closest("[inert]");
+    if (inertRoot) {
+      const modal = el.closest("dialog:modal");
+      if (!modal || modal.contains(inertRoot)) return false;
+    }
     return true;
   } catch {
     return true;

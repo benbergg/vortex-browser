@@ -3643,10 +3643,11 @@ const INTERACTIVE_SELECTORS = [
           // inert 子树:`inert` 属性(及其继承)让整个子树非交互——浏览器禁止
           // 点击/聚焦,并从无障碍树移除。典型用于模态背景、关闭态抽屉、loading
           // 遮罩。inert 不影响 checkVisibility(返 true)也不是 :disabled,故上面
-          // 两道门都漏掉 → 不可交互元素被误报。closest("[inert]") 是可靠信号
-          // (无 :inert 伪类可用),命中即整体跳过(2026-06-02 dogfood)。
-          if (typeof htmlEl.closest === "function" && htmlEl.closest("[inert]")) {
-            continue;
+          // 两道门都漏掉。原生模态框只逃逸祖先的 inert，自身及内部 inert 仍有效。
+          const inertRoot = typeof htmlEl.closest === "function" && htmlEl.closest("[inert]");
+          if (inertRoot) {
+            const modal = htmlEl.closest("dialog:modal");
+            if (!modal || modal.contains(inertRoot)) continue;
           }
 
           // Skip elements hidden via CSS `visibility` (inherited from
