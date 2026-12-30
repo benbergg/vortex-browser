@@ -240,7 +240,13 @@ export function readPageSchema(
   };
 
   let all = [...ld.entities, ...md.entities, ...og.entities];
-  if (typeFilter && typeFilter !== "*") all = all.filter((e) => typeMatches(e.type, typeFilter));
+  if (typeFilter && typeFilter !== "*") {
+    all = all.filter((e) => {
+      const types = e.props["@type"];
+      return typeMatches(e.type, typeFilter) || (e.source.startsWith("jsonld:") && Array.isArray(types) &&
+        types.some((t) => typeof t === "string" && typeMatches(t.trim(), typeFilter)));
+    });
+  }
 
   const cap = maxEntities > 0 ? maxEntities : SCHEMA_MAX_ENTITIES;
   const entities = all.slice(0, cap).map((e) => ({

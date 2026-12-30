@@ -1489,9 +1489,14 @@ export const schemaProbeFunc = (
     let all = [...ldEntities, ...mdEntities, ...ogEntities];
     if (pattern && pattern !== "*") {
       const f = pattern.toLowerCase();
-      all = all.filter((e) => {
-        const t = e.type.toLowerCase();
+      const typeMatches = (type: string) => {
+        const t = type.toLowerCase();
         return t === f || t.endsWith(`/${f}`) || t.endsWith(`#${f}`);
+      };
+      all = all.filter((e) => {
+        const types = e.props["@type"];
+        return typeMatches(e.type) || (e.source.startsWith("jsonld:") && Array.isArray(types) &&
+          types.some((t) => typeof t === "string" && typeMatches(t.trim())));
       });
     }
     const cap = maxEntities > 0 ? maxEntities : 20;

@@ -579,6 +579,12 @@ export function registerContentHandlers(router: ActionRouter, debuggerMgr?: Debu
                 const sr = (el as { shadowRoot?: ShadowRoot | null }).shadowRoot;
                 if (sr) {
                   for (const sc of Array.from(sr.children)) {
+                    // 未渲染时 innerText 会退回 textContent。contents 无自身盒但仍渲染子树；
+                    // visibility 交给 innerText 处理，后代可以恢复 visible。
+                    const rendered = typeof sc.checkVisibility === "function"
+                      ? sc.checkVisibility() || getComputedStyle(sc).display === "contents"
+                      : !isHiddenChain(sc);
+                    if (!rendered) continue;
                     const t = ((sc as HTMLElement).innerText ?? "").trim();
                     if (t && !result.includes(t)) result += "\n" + t;
                     stack.push(sc);

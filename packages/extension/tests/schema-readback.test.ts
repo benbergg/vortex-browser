@@ -3,7 +3,8 @@
  * Description: schema 回读真源的 JSON-LD、Microdata 与 OGP 单元测试。
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { schemaProbeFunc } from "../src/handlers/query.js";
 import { JSDOM } from "jsdom";
 import {
   parseJsonLd,
@@ -271,6 +272,20 @@ describe("readPageSchema", () => {
       "",
     );
     expect(readPageSchema(doc, "product", 20).entities.map((e) => e.props.name)).toEqual(["A"]);
+  });
+
+  it("JSON-LD 按次要类型匹配，保留首类型且同一实体只返回一次", () => {
+    const doc = docOf(ld(`{"@type":["Product","https://schema.org/Book","Book"]}`));
+    vi.stubGlobal("document", doc);
+    try {
+      const probe = schemaProbeFunc("book", "json", 20);
+      const result = readPageSchema(doc, "book", 20);
+      expect(probe).toMatchObject({ total: 1, text: serializeSchema(result, "json") });
+      expect(result.entities.map(e => e.type)).toEqual(["Product"]);
+      expect(readPageSchema(doc, "Movie", 20).total).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("typeFilter='*' 等同不过滤", () => {
