@@ -38,6 +38,21 @@ function mkObserve(elements: CompactElement[]): CompactObserve {
   };
 }
 
+it("renders keyboard focus separately from active in both formats", () => {
+  const data = mkObserve([
+    mkEl({ index: 0, state: { active: true } }),
+    mkEl({ index: 1, state: { focused: false } }),
+    mkEl({ index: 2 }),
+    mkEl({ index: 3, state: { focused: true } }),
+  ]);
+  for (const render of [renderObserveTree, renderObserveCompact]) {
+    const text = render(data, null);
+    expect(text).toMatch(/@e0.*\[active\]/);
+    expect(text.match(/\[focused\]/g)).toHaveLength(1);
+    expect(text).toMatch(/@e3.*\[focused\]/);
+  }
+});
+
 describe("target scope hover limitation", () => {
   it("is visible in both text formats", () => {
     const data = { ...mkObserve([]), frames: [{ frameId: 0, parentFrameId: -1, url: "https://example.com/", offset: { x: 0, y: 0 }, elementCount: 0, truncated: false, scanned: true, hoverControlsUnavailable: "target-scope" as const }] };

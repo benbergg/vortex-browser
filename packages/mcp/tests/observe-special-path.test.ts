@@ -60,6 +60,29 @@ describe("vortex_observe special path (Bug C regression)", () => {
     expect((params as Record<string, unknown>).format).toBe("compact");
   });
 
+  it("tracks focus across identical search boxes in the default tree", async () => {
+    const { sendRequest } = await import("../src/client.js");
+    const { handleCallTool } = await import("../src/server.js");
+    for (const focused of [0, 1, -1]) {
+      const elements = [0, 1].map(index => ({
+        index, frameId: 0, tag: "input", role: "searchbox", name: "Search",
+        state: index === focused ? { focused: true } : {},
+      }));
+      vi.mocked(sendRequest).mockResolvedValueOnce({
+        action: "observe.snapshot", id: `focus_${focused}`,
+        result: { snapshotId: `snap_focus_${focused}`, url: "https://example.com", elements },
+      });
+      const response = await handleCallTool({ params: { name: "vortex_observe", arguments: {} } });
+      const item = response.content[0];
+      if (item.type !== "text") throw new Error("Expected observe text");
+      const text = item.text;
+      expect(text.match(/searchbox "Search"/g)).toHaveLength(2);
+      const marked = text.split("\n").filter(line => line.includes("[focused]"));
+      expect(marked).toHaveLength(focused === -1 ? 0 : 1);
+      if (focused !== -1) expect(marked[0]).toContain(`e${focused}]`);
+    }
+  });
+
   it("scope=full reshapes to viewport='full'", async () => {
     const { sendRequest } = await import("../src/client.js");
     vi.mocked(sendRequest).mockResolvedValue({

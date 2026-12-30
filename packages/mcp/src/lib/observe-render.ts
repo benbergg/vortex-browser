@@ -7,7 +7,7 @@ export interface CompactElement {
   tag: string;
   role: string;
   name: string;
-  state?: { live?: "polite" | "assertive" | "off"; atomic?: boolean; relevant?: string; checked?: boolean | "mixed"; selected?: boolean; active?: boolean; disabled?: boolean; required?: boolean; expanded?: boolean; current?: boolean; invalid?: boolean; sort?: "ascending" | "descending" | "none"; haspopup?: string; readonly?: boolean; /** aria-level,树形/标题层级(0=outermost)。@since N0002 B001 */ level?: number; /** aria-autocomplete=list/both/none/inline, combobox 自动补全语义。@since R1 B003 */ autocomplete?: "list" | "both" | "none" | "inline"; /** aria-pressed=true, toggle button 标准状态(与 [active] 不同源)。@since R1 B004 */ pressed?: boolean };
+  state?: { live?: "polite" | "assertive" | "off"; atomic?: boolean; relevant?: string; checked?: boolean | "mixed"; selected?: boolean; active?: boolean; focused?: boolean; disabled?: boolean; required?: boolean; expanded?: boolean; current?: boolean; invalid?: boolean; sort?: "ascending" | "descending" | "none"; haspopup?: string; readonly?: boolean; /** aria-level,树形/标题层级(0=outermost)。@since N0002 B001 */ level?: number; /** aria-autocomplete=list/both/none/inline, combobox 自动补全语义。@since R1 B003 */ autocomplete?: "list" | "both" | "none" | "inline"; /** aria-pressed=true, toggle button 标准状态(与 [active] 不同源)。@since R1 B004 */ pressed?: boolean };
   // 值域控件(slider/spinbutton/progressbar/meter 等)的当前值,如 "30" / "30/100"。
   valueNow?: string;
   // 值域控件 min/max。@since N0002 B006 — 即 valuetext=now 场景也输出。
@@ -274,6 +274,7 @@ function stateFlags(state?: CompactElement["state"]): string {
   else if (state.checked) flags.push("checked");
   if (state.selected) flags.push("selected");
   if (state.active) flags.push("active");
+  if (state.focused === true) flags.push("focused");
   if (state.disabled) flags.push("disabled");
   if (state.readonly) flags.push("readonly");
   if (state.required) flags.push("required");
