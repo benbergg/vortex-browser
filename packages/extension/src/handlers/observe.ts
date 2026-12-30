@@ -649,13 +649,24 @@ export function pickDistinguishingContext(
   const strip = (s: string): string =>
     ownName ? norm(norm(s).split(norm(ownName)).join(" ")) : norm(s);
   for (let hop = 0; hop < mineChain.length; hop++) {
-    const mine = norm(mineChain[hop] ?? "");
-    if (!mine) continue;
-    // 同跳有任一成员文本相同 → 该跳区分不了
-    if (otherChains.some((c) => norm(c[hop] ?? "") === mine)) continue;
-    const ctx = strip(mine);
-    if (!ctx) continue; // 剔掉自身名字后没剩下信息,再往上找
-    return ctx.slice(0, DUP_CTX_MAX_LEN);
+    const ctx = strip(mineChain[hop]);
+    if (!ctx) continue;
+    const prefix = ctx.slice(0, DUP_CTX_MAX_LEN);
+    let diff = 0;
+    for (const chain of otherChains) {
+      const other = strip(chain[hop] ?? "");
+      if (other.slice(0, DUP_CTX_MAX_LEN) !== prefix) continue;
+      let i = prefix.length;
+      while (i < ctx.length && ctx[i] === other[i]) i++;
+      diff = Math.max(diff, i);
+      if (diff === ctx.length) break;
+    }
+    if (!diff) return prefix;
+    if (diff === ctx.length) continue;
+    // 将最迟出现的差异移入窗口，保留两侧文字以便读出完整编号。
+    const start = Math.min(diff - Math.floor(DUP_CTX_MAX_LEN / 2), ctx.length - DUP_CTX_MAX_LEN);
+    const fragment = ctx.slice(start, start + DUP_CTX_MAX_LEN);
+    if (!otherChains.some(c => strip(c[hop] ?? "").includes(fragment))) return fragment;
   }
   return undefined;
 }
@@ -4059,12 +4070,23 @@ const INTERACTIVE_SELECTORS = [
             const strip = (s: string): string =>
               ownName ? nz(nz(s).split(nz(ownName)).join(" ")) : nz(s);
             for (let hop = 0; hop < mineChain.length; hop++) {
-              const mine = nz(mineChain[hop] ?? "");
-              if (!mine) continue;
-              if (otherChains.some((c) => nz(c[hop] ?? "") === mine)) continue;
-              const ctx = strip(mine);
+              const ctx = strip(mineChain[hop]);
               if (!ctx) continue;
-              return ctx.slice(0, __CTX_MAX);
+              const prefix = ctx.slice(0, __CTX_MAX);
+              let diff = 0;
+              for (const chain of otherChains) {
+                const other = strip(chain[hop] ?? "");
+                if (other.slice(0, __CTX_MAX) !== prefix) continue;
+                let i = prefix.length;
+                while (i < ctx.length && ctx[i] === other[i]) i++;
+                diff = Math.max(diff, i);
+                if (diff === ctx.length) break;
+              }
+              if (!diff) return prefix;
+              if (diff === ctx.length) continue;
+              const start = Math.min(diff - Math.floor(__CTX_MAX / 2), ctx.length - __CTX_MAX);
+              const fragment = ctx.slice(start, start + __CTX_MAX);
+              if (!otherChains.some(c => strip(c[hop] ?? "").includes(fragment))) return fragment;
             }
             return undefined;
           }

@@ -58,6 +58,18 @@ describe("pickDistinguishingContext", () => {
     expect(out).toHaveLength(DUP_CTX_MAX_LEN);
   });
 
+  it.each([["EV-421", "EV-829"], ["EV-829", "EV-421"]])("长前缀后保留事件号 %s，不依赖行序", (id, other) => {
+    const row = (key: string) => `${"长".repeat(70)} ${key} ${"尾".repeat(80)}`;
+    const ctx = pickDistinguishingContext([row(id)], [[row(other)]], "复制此行");
+    expect(ctx).toContain(id);
+    expect(ctx!.length).toBeLessThanOrEqual(DUP_CTX_MAX_LEN);
+  });
+
+  it("剔名后相同的长文本不能消歧，继续使用上一层", () => {
+    const common = "行".repeat(70);
+    expect(pickDistinguishingContext([`${common} 详情`, "订单 A"], [[common, "订单 B"]], "详情")).toBe("订单 A");
+  });
+
   it("归一化空白:换行/多空格折叠为单空格", () => {
     const mine = ["订单\n  A\t号"];
     const others = [["订单 B 号"]];
