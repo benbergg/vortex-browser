@@ -71,7 +71,7 @@ export function registerCaptureCommands(program: Command): void {
 
   capture.command("gifStart")
     .description("Start GIF recording")
-    .option("--fps <n>", "frames per second", parseInt, 2)
+    .option("--fps <n>", "frames per second", (value) => Number.parseInt(value, 10), 2)
     .action(makeAction("capture.gifStart", (_args, opts) => ({ fps: opts.fps })));
 
   capture.command("gifFrame")

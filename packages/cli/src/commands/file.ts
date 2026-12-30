@@ -42,7 +42,7 @@ export function registerFileCommands(program: Command): void {
 
   file.command("getDownloads")
     .description("List recent downloads")
-    .option("--limit <n>", "max results", parseInt, 20)
+    .option("--limit <n>", "max results", (value) => Number.parseInt(value, 10), 20)
     .action(makeAction("file.getDownloads", (_args, opts) => ({ limit: opts.limit })));
 
   file.command("onDownloadComplete")

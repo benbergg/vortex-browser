@@ -26,7 +26,7 @@ export function registerPageCommands(program: Command): void {
   page.command("wait")
     .description("Wait for selector or timeout")
     .option("--selector <sel>", "CSS selector to wait for")
-    .option("--timeout <ms>", "timeout in ms", parseInt, 10000)
+    .option("--timeout <ms>", "timeout in ms", (value) => Number.parseInt(value, 10), 10000)
     .action(makeAction("page.wait", (_args, opts) => ({
       selector: opts.selector,
       timeout: opts.timeout,
@@ -37,8 +37,8 @@ export function registerPageCommands(program: Command): void {
 
   page.command("waitForNetworkIdle")
     .description("Wait until no pending network requests")
-    .option("--timeout <ms>", "timeout in ms", parseInt, 30000)
-    .option("--idle-time <ms>", "idle duration to confirm", parseInt, 500)
+    .option("--timeout <ms>", "timeout in ms", (value) => Number.parseInt(value, 10), 30000)
+    .option("--idle-time <ms>", "idle duration to confirm", (value) => Number.parseInt(value, 10), 500)
     .action(makeAction("page.waitForNetworkIdle", (_args, opts) => ({
       timeout: opts.timeout,
       idleTime: opts.idleTime,

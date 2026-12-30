@@ -38,7 +38,7 @@ export function createProgram(): Command {
     .version(CLI_VERSION)
     .option("--tab <id>", "target tab ID", parseInt)
     .option("--frame-id <id>", "target frame ID (for iframes)", parseInt)
-    .option("--port <port>", "server port", parseInt, 6800)
+    .option("--port <port>", "server port", (value) => Number.parseInt(value, 10), 6800)
     .option(
       "--session <name>",
       "session name (default: cli-$USER, or $VORTEX_SESSION_NAME)",

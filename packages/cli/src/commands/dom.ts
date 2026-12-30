@@ -51,7 +51,7 @@ export function registerDomCommands(program: Command): void {
     .action(makeAction("dom.getScrollInfo", (_args, opts) => ({ selector: opts.selector })));
 
   dom.command("waitForMutation <selector>").description("Wait for DOM changes")
-    .option("--timeout <ms>", "timeout in ms", parseInt, 10000)
+    .option("--timeout <ms>", "timeout in ms", (value) => Number.parseInt(value, 10), 10000)
     .action(makeAction("dom.waitForMutation", (args, opts) => ({
       selector: args[0], timeout: opts.timeout,
     })));
