@@ -1,7 +1,10 @@
 import type { NmMessageFromExtension, NmMessageFromServer } from "@vortex-browser/shared";
 
 export class NativeMessagingReader {
-  private buffer = Buffer.alloc(0);
+  private readonly header = Buffer.alloc(4);
+  private headerBytes = 0;
+  private remaining = 0;
+  private parts: Buffer[] = [];
   private onMessage: (msg: NmMessageFromExtension) => void;
 
   constructor(onMessage: (msg: NmMessageFromExtension) => void) {
@@ -9,16 +12,29 @@ export class NativeMessagingReader {
   }
 
   feed(chunk: Buffer): void {
-    this.buffer = Buffer.concat([this.buffer, chunk]);
-    this.drain();
-  }
+    let offset = 0;
+    while (offset < chunk.length) {
+      if (this.headerBytes < 4) {
+        const copied = chunk.copy(this.header, this.headerBytes, offset, offset + 4 - this.headerBytes);
+        offset += copied;
+        this.headerBytes += copied;
+        if (this.headerBytes < 4) return;
+        this.remaining = this.header.readUInt32LE(0);
+      }
 
-  private drain(): void {
-    while (this.buffer.length >= 4) {
-      const msgLen = this.buffer.readUInt32LE(0);
-      if (this.buffer.length < 4 + msgLen) break;
-      const jsonStr = this.buffer.subarray(4, 4 + msgLen).toString("utf-8");
-      this.buffer = this.buffer.subarray(4 + msgLen);
+      // Keep views until the full payload arrives; never allocate from the length prefix alone.
+      const size = Math.min(this.remaining, chunk.length - offset);
+      const part = chunk.subarray(offset, offset + size);
+      offset += size;
+      this.remaining -= size;
+      if (this.remaining > 0) {
+        if (size) this.parts.push(part);
+        return;
+      }
+      const payload = this.parts.length ? Buffer.concat([...this.parts, part]) : part;
+      this.parts = [];
+      this.headerBytes = 0;
+      const jsonStr = payload.toString("utf-8");
       try {
         const msg = JSON.parse(jsonStr) as NmMessageFromExtension;
         this.onMessage(msg);
