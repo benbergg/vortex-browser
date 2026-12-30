@@ -34,7 +34,8 @@ const def: CaseDefinition = {
     );
 
     // ④ 可操作:via-ref 点击触发真 handler
-    await ctx.call("vortex_act", { action: "click", target: ref as string });
+    const click = await ctx.call("vortex_act", { action: "click", target: ref as string });
+    ctx.assert(!(click as { isError?: boolean }).isError, `监听器点击失败: ${extractText(click)}`);
     await assertResultContains(ctx, "vanilla-clicked");
   },
 };

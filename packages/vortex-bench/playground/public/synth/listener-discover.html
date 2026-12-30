@@ -17,5 +17,21 @@
     document.querySelector("[data-testid=result]").textContent = "vanilla-clicked";
   });
   // #deco 故意不绑任何监听器。
+  if (location.search === "?perf") {
+    const buttons = Array.from({ length: 40 }, (_, i) => {
+      const button = document.createElement("button");
+      button.textContent = `Probe ${i}`;
+      document.body.append(button);
+      return button;
+    });
+    const noop = () => {};
+    window.resetTrial = dense => {
+      document.querySelector("[data-testid=result]").textContent = "idle";
+      for (const button of buttons) {
+        if (dense) button.addEventListener("click", noop);
+        else button.removeEventListener("click", noop);
+      }
+    };
+  }
 </script>
 </body></html>
