@@ -87,7 +87,7 @@ type ClickDocument = Document & {
   };
 };
 
-async function verifyMovedHit(tabId: number, documentId: string, selector: string, x: number, y: number, guard: ClickGuard) {
+async function verifyMovedHit(tabId: number, documentId: string, selector: string, x: number, y: number, guard: ClickGuard, frameId = 0) {
   const results = await chrome.scripting.executeScript({
     target: { tabId, documentIds: [documentId] }, world: "MAIN",
     func: (sel: string, px: number, py: number, before: ClickGuard) => {
@@ -97,6 +97,21 @@ async function verifyMovedHit(tabId: number, documentId: string, selector: strin
       const el = matches[0];
       if (!state || matches.length !== 1 || !el.isConnected || el.ownerDocument !== document || state.ids.get(el) !== before.node) return false;
       if (!resolve.isEnabled(el)) return "disabled";
+      // 鼠标停在顶层原坐标。移入后宿主可能被遮挡或移动，不能沿用旧帧偏移。
+      if (window !== window.top) {
+        const owner = window.frameElement;
+        if (!owner?.isConnected || window.parent !== window.top) return false;
+        let parentHit = owner.ownerDocument.elementFromPoint(px, py);
+        while (parentHit?.shadowRoot) {
+          const inner = parentHit.shadowRoot.elementFromPoint(px, py);
+          if (!inner || inner === parentHit) break;
+          parentHit = inner;
+        }
+        if (parentHit !== owner) return "occluded";
+        const bounds = owner.getBoundingClientRect();
+        px -= bounds.left + owner.clientLeft;
+        py -= bounds.top + owner.clientTop;
+      }
       const hit: Element | null = resolve.deepElementFromPoint(px, py);
       if (!hit || !resolve.classifyHit(el, hit).ok) return "occluded";
       // 弹窗遮罩也可能通过 classifyHit；子树外只认可探测时已命中的同一节点。
@@ -109,7 +124,7 @@ async function verifyMovedHit(tabId: number, documentId: string, selector: strin
     throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Cannot verify the original document after mouse movement");
   });
   const row = results[0];
-  if (results.length !== 1 || row.frameId !== 0 || row.documentId !== documentId) {
+  if (results.length !== 1 || row.frameId !== frameId || row.documentId !== documentId) {
     throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Original document unavailable after mouse movement");
   }
   if (row.result === "disabled") throw vtxError(VtxErrorCode.ELEMENT_DISABLED, "Target disabled after mouse movement");
@@ -147,7 +162,7 @@ export async function cdpClickElement(
   const dlgAnswer = onDialog === "accept" ? "accept" : "dismiss";
   // 普通主帧没有 iframe offset 查询。未采集效果时，探测成功即可 arm，省一次 MAIN 往返。
   // 采集效果时仍须先 begin，避免 begin 失败后留下已启用的策略。
-  const probePolicy = guardDocumentId && !observeEffect
+  const probePolicy = guardDocumentId && !options.checkFrameOwner && !observeEffect
     ? { armed: true, until: 0, answer: dlgAnswer, promptText: promptText ?? null, captured: [] }
     : null;
   const rectRes = await nativePageQuery<{
@@ -271,7 +286,7 @@ export async function cdpClickElement(
           }
         }
         let guard: ClickGuard | undefined;
-        if (guarded && topEl) {
+        if (guarded && (!checkFrameOwner || topPoint) && topEl) {
           const state = (document as ClickDocument).__vortexClickNodes ??= {
             ids: new WeakMap<Element, string>(),
             contains(target: Element, hit: Element) {
@@ -306,15 +321,15 @@ export async function cdpClickElement(
       }
     },
     pagination ? [selector, force, pagination]
+      : options.checkFrameOwner ? [selector, force, null, !!guardDocumentId, null, true]
       : guardDocumentId ? [selector, force, null, true, probePolicy]
-      : options.checkFrameOwner ? [selector, force, null, false, null, true]
       : [selector, force],
   );
 
   if (rectRes?.error) mapPageError(rectRes, selector);
 
   const { x: cx, y: cy, tag, text, guard, topPoint } = rectRes.result!;
-  if (guardDocumentId && !guard) throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Missing click target identity");
+  if (guardDocumentId && (!options.checkFrameOwner || topPoint) && !guard) throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Missing click target identity");
   // 提前算 1 次 iframe offset，给 dispatch + return 共用（避免两次 round-trip + race）
   // 传 debuggerMgr 启用 CDP 兜底：DOM 够不到 shadow 内嵌 iframe 时(如 oopif-in-csr
   // 跨源 iframe ⊂ closed shadow)经 CDP 穿 shadow 拿 offset，否则 realMouse 点空。
@@ -418,7 +433,7 @@ export async function cdpClickElement(
       }
       if (!valid || !getSnapshotEntry(pagination.snapshotId)) throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Cannot verify the captured target and its frame chain at the mouse position; the page may have changed or the frame may be inaccessible");
     } : guardDocumentId && guard ? async () => {
-      await verifyMovedHit(tabId, guardDocumentId, selector, px, py, guard);
+      await verifyMovedHit(tabId, guardDocumentId, selector, px, py, guard, frameId);
       if (deadlineAt !== undefined && performance.now() >= deadlineAt) {
         throw vtxError(VtxErrorCode.TIMEOUT, "Click dispatch deadline expired after mouse movement");
       }

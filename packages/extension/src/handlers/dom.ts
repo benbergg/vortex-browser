@@ -1460,9 +1460,8 @@ export function registerDomHandlers(
       const cdpBinding = () => {
         if (__t.pagination) return { pagination: __t.pagination };
         if (!__t.fromObserve || args.force === true) return {};
-        if ((frameId ?? 0) !== 0) return { checkFrameOwner: true };
         if (!__t.boundDocumentId) throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Missing snapshot document identity");
-        return { guardDocumentId: __t.boundDocumentId };
+        return { guardDocumentId: __t.boundDocumentId, checkFrameOwner: (frameId ?? 0) !== 0 };
       };
       const cdpClickPath = async (): Promise<unknown> => {
         // 预加载 dom-resolve,使 cdpClickElement 的 page-side 探测能经
