@@ -168,15 +168,13 @@ export async function markListenerElements(
       })) as { nodeIds?: number[] } | undefined;
       const nodeIds = pushResp?.nodeIds ?? [];
       let n = 0;
-      for (const nodeId of nodeIds) {
-        if (!nodeId) { incomplete = true; continue; }
-        if (Date.now() >= deadline) { incomplete = true; break; }
+      const markNode = async (nodeId: number): Promise<void> => {
+        if (!nodeId || Date.now() >= deadline) { incomplete = true; return; }
         let objectId: string | undefined;
         try {
           const resolved = await debuggerMgr.sendCommand(tabId, "DOM.resolveNode", { nodeId }) as { object?: { objectId?: string } };
           objectId = resolved?.object?.objectId;
-          if (!objectId) { incomplete = true; continue; }
-          if (Date.now() >= deadline) { incomplete = true; break; }
+          if (!objectId || Date.now() >= deadline) { incomplete = true; return; }
           const response = await debuggerMgr.sendCommand(tabId, "Runtime.callFunctionOn", {
             objectId,
             functionDeclaration: `function (name, deadline, token, requests) {
@@ -212,6 +210,12 @@ export async function markListenerElements(
             catch { incomplete = true; }
           }
         }
+      };
+      // 不同节点的 CDP 往返可重叠；等本批释放完再派下一批，避免大页面积压命令和远程对象。
+      const batchSize = 16;
+      for (let i = 0; i < nodeIds.length; i += batchSize) {
+        if (Date.now() >= deadline) { incomplete = true; break; }
+        await Promise.all(nodeIds.slice(i, i + batchSize).map(markNode));
       }
       return n;
     };

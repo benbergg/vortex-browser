@@ -120,6 +120,44 @@ describe("markListenerElements · DOMDebugger 发现", () => {
     } finally { clock.mockRestore(); }
   });
 
+  it("有界并行处理节点，单个标记失败不丢后续节点并释放全部对象", async () => {
+    const ids = Array.from({ length: 41 }, (_, i) => i + 1);
+    const dbg = makeDbg({ listeners: ids.map(backendNodeId => ({ type: "click", backendNodeId })) });
+    const original = dbg.sendCommand.getMockImplementation()!;
+    let active = 0;
+    let peak = 0;
+    dbg.sendCommand.mockImplementation(async (tabId: number, method: string, params: any) => {
+      if (method === "DOM.resolveNode") peak = Math.max(peak, ++active);
+      if (method === "Runtime.callFunctionOn" && params.objectId === "2") throw new Error("detached");
+      if (method === "Runtime.releaseObject" && params.objectId !== "doc-oid") active--;
+      return original(tabId, method, params);
+    });
+    expect(await markListenerElements(dbg as any, 1)).toEqual({ count: 40, dropzoneCount: 0, mechanism: "error" });
+    expect(peak).toBe(16);
+    const released = dbg.calls.filter(c => c.method === "Runtime.releaseObject").map(c => c.params.objectId);
+    expect(released.sort()).toEqual([...ids.map(String), "doc-oid"].sort());
+  });
+
+  it("首批 resolve 期间到期：不再标记或派发后续批次，仍释放在途对象", async () => {
+    const ids = Array.from({ length: 41 }, (_, i) => i + 1);
+    const dbg = makeDbg({ listeners: ids.map(backendNodeId => ({ type: "click", backendNodeId })) });
+    const original = dbg.sendCommand.getMockImplementation()!;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+    dbg.sendCommand.mockImplementation(async (tabId: number, method: string, params: any) => {
+      const result = await original(tabId, method, params);
+      if (method === "DOM.resolveNode") clock.mockReturnValue(200);
+      return result;
+    });
+    try {
+      expect(await markListenerElements(dbg as any, 1, 200)).toEqual({ count: 0, dropzoneCount: 0, mechanism: "timeout" });
+      const batch = ids.slice(0, 16);
+      expect(dbg.calls.filter(c => c.method === "DOM.resolveNode").map(c => c.params.nodeId)).toEqual(batch);
+      expect(dbg.calls.some(c => c.method === "Runtime.callFunctionOn")).toBe(false);
+      const released = dbg.calls.filter(c => c.method === "Runtime.releaseObject").map(c => c.params.objectId);
+      expect(released.sort()).toEqual([...batch.map(String), "doc-oid"].sort());
+    } finally { clock.mockRestore(); }
+  });
+
   it("一次拿监听器,仅点击类 backendNodeId 被 push + 标记", async () => {
     const dbg = makeDbg({
       listeners: [
