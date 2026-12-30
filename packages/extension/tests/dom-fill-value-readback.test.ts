@@ -23,7 +23,8 @@ vi.mock("../src/lib/tab-utils.js", () => ({
   buildExecuteTarget: vi.fn().mockReturnValue({ tabId: 1 }),
   ensureFrameAttached: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock("../src/adapter/native.js", () => ({
+vi.mock("../src/adapter/native.js", async (original) => ({
+  ...await original<typeof import("../src/adapter/native.js")>(),
   pageQuery: async (
     _tid: number,
     _frameId: number | undefined,
@@ -32,9 +33,6 @@ vi.mock("../src/adapter/native.js", () => ({
   ) => {
     const stripped = new Function(`return (${String(fn)})`)() as (...a: unknown[]) => unknown;
     return await Promise.resolve(stripped(...args));
-  },
-  mapPageError: (res: { error?: string }) => {
-    throw new Error(res.error ?? "page error");
   },
 }));
 
@@ -95,6 +93,22 @@ describe("FILL 回读值", () => {
     const resp = await router.dispatch(mkReq({ selector: "#ctl", value: "typed" }));
     expect(resp.error).toBeUndefined();
     expect((resp.result as { value: string }).value).toBe("REVERTED");
+  });
+
+  it("focus 清空非空输入时返回 NO_EFFECT 而不是空值成功", async () => {
+    const el = dom.window.document.querySelector<HTMLInputElement>("#inp")!;
+    el.onfocus = () => { el.value = ""; };
+    const resp = await router.dispatch(mkReq({ selector: "#inp", value: "hello" }));
+    expect(dom.window.document.activeElement).toBe(el);
+    expect(el.value).toBe("");
+    expect(resp.error?.code).toBe("NO_EFFECT");
+    expect(resp.result).toBeUndefined();
+  });
+
+  it("显式清空仍然成功", async () => {
+    dom.window.document.querySelector<HTMLInputElement>("#inp")!.value = "old";
+    const resp = await router.dispatch(mkReq({ selector: "#inp", value: "" }));
+    expect(resp.result).toMatchObject({ success: true, value: "" });
   });
 
   it("超长填入值回传时截断到 500 字符", async () => {

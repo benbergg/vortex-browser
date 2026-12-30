@@ -902,12 +902,21 @@ export const DOM_FILL_PAGE_FUNC = (sel: string, val: string, pagination?: { snap
             // 取 el 所在 root(穿 shadow)的 activeElement 是否就是 el,而非硬编码 true。
             const __root = (el.getRootNode?.() ?? el.ownerDocument) as Document | ShadowRoot;
             const focused = __root?.activeElement === el;
+            // focus 监听器可能同步清空输入。判定和返回使用同一次最终回读。
+            const finalValue = el.value;
+            if (val !== "" && finalValue === "") {
+              return {
+                errorCode: "NO_EFFECT",
+                error: `Element ${sel} was cleared during focus after fill`,
+                ...(pagination ? { extras: { actionMayHaveExecuted: true } } : {}),
+              };
+            }
             // 回读值随成功返回:success 不说明填进去的是什么,受控组件常回滚
             // 与 type 同口径封顶 500:大 textarea 会把整段内容回传给模型
             return {
               result: {
                 success: true, focused,
-                value: el.value.length > 500 ? el.value.slice(0, 500) + "…" : el.value,
+                value: finalValue.length > 500 ? finalValue.slice(0, 500) + "…" : finalValue,
               },
             };
           } catch (err) {
@@ -1015,6 +1024,12 @@ export const DOM_SELECT_PAGE_FUNC = async (sel: string, val: string | string[], 
               }
             }
 
+            const dispatchSelection = () => {
+              el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+              if (stale()) return { ...staleError(), extras: { actionMayHaveExecuted: true } };
+              el.dispatchEvent(new Event("change", { bubbles: true }));
+            };
+
             // 数组 value = 多选(原生 <select multiple>)。单值赋值 el.value 只能选中
             // 一个 option,多选必须逐 option 设 .selected;全中才提交,任一不中报错而非
             // 部分假成功(2026-06-03 多选 dogfood,act 原语白盒审计族 E)。
@@ -1063,16 +1078,17 @@ export const DOM_SELECT_PAGE_FUNC = async (sel: string, val: string | string[], 
                 };
               }
               if (stale()) return staleError();
+              const expected = matched.map((o) => o.value).sort();
               for (const o of opts) o.selected = false;
               for (const m of matched) m.selected = true;
-              el.dispatchEvent(new Event("change", { bubbles: true }));
-              // 回读校验副作用真发生(disabled option 可能拒绝选中):selectedOptions
-              // 必须与意图一致,否则报 NO_EFFECT 而非假成功。
+              const error = dispatchSelection();
+              if (error) return error;
+              // change 可能把选项回弹为相同数量的其它值。忽略请求顺序，保留返回值的 DOM 顺序。
               const selectedNow = Array.from(el.selectedOptions).map((o) => o.value);
-              if (selectedNow.length !== matched.length) {
+              if (selectedNow.length !== expected.length || [...selectedNow].sort().some((v, i) => v !== expected[i])) {
                 return {
                   errorCode: "NO_EFFECT",
-                  error: `<select> ${sel} multi-select did not fully apply (expected ${matched.length} selected, got ${selectedNow.length}; check for disabled options)`,
+                  error: `<select> ${sel} multi-select did not fully apply: selected values differ after change`,
                   extras: { selected: selectedNow },
                 };
               }
@@ -1100,7 +1116,8 @@ export const DOM_SELECT_PAGE_FUNC = async (sel: string, val: string | string[], 
             }
             if (stale()) return staleError();
             el.value = opt.value;
-            el.dispatchEvent(new Event("change", { bubbles: true }));
+            const error = dispatchSelection();
+            if (error) return error;
             // 回读校验副作用真发生(对齐多选路径 selectedNow 校验):受控/约束 <select>
             // 可能在 change 监听中把选择 snap-back 还原(React 受控拒收、业务约束回弹),
             // el.value 读回 ≠ 意图 = 选择被拒,报 NO_EFFECT 而非假成功(2026-06-20 白盒复现)。
