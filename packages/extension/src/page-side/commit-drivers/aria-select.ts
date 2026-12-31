@@ -164,15 +164,8 @@
     // 找**自身可见**的 listbox(react-select/MUI/Radix 的弹层 listbox 即可见容器);多个
     // 同时可见时取几何离 trigger 最近的,避免错配别处残留弹层(评审 M1)。注意:antd v6 的
     // rc-virtual-list 把 [role=listbox] 放在 0 尺寸测量 holder 上(且 aria-controls 指向它),
-    // 此函数对这类返回 null —— 由 optionPool 退到「文档级可见 [role=option]」兜住。
+    // 此函数对这类返回 null，由 ariaControlsScope 在关联容器内查找。
     const findVisibleListbox = (): HTMLElement | null => {
-      const idAttr = controlsId();
-      if (idAttr) {
-        for (const one of idAttr.split(/\s+/)) {
-          const el = document.getElementById(one);
-          if (isVisible(el)) return el;
-        }
-      }
       const visibles = (
         Array.from(document.querySelectorAll('[role="listbox"]')) as HTMLElement[]
       ).filter(isVisible);
@@ -193,41 +186,47 @@
       return best;
     };
 
-    // 经 aria-controls 目标向上走到「含可见选项」的祖先容器(antd:listbox 0 尺寸但其祖先
-    // dropdown 持有可见选项行)。aria-controls id 每个 select 唯一,故作用域锁定**本** select
-    // 的弹层,避免页面多 select 同时渲染时的跨组件污染(评审 M1)。
-    const ariaControlsScope = (): HTMLElement | null => {
-      const idAttr = controlsId();
-      if (!idAttr) return null;
-      let el: HTMLElement | null = document.getElementById(idAttr.split(/\s+/)[0]);
-      // 到 body 即停:body/html 作作用域等于文档级,失去锚定意义且会命中邻居弹层(评审 M2)。
-      for (let i = 0; el && el !== document.body && i < 6; i++) {
-        if (collectVisible(el).length > 0) return el;
-        el = el.parentElement;
+    // 虚拟列表的可见行可能不在测量用的 listbox 下。共享 portal 不是选项归属边界。
+    const dropdownSelector = '.ant-select-dropdown, .rc-select-dropdown';
+    const ariaControlsScope = (list: HTMLElement): HTMLElement[] => {
+      const own = collectVisible(list).filter(o => !o.closest('[role="listbox"]') || o.closest('[role="listbox"]') === list);
+      if (own.length) return own;
+      const dropdown = list.closest(dropdownSelector);
+      if (dropdown) {
+        return collectVisible(dropdown).filter(o =>
+          o.closest(dropdownSelector) === dropdown && !o.closest('[role="listbox"]'),
+        );
       }
-      return null;
+      const el = list.parentElement;
+      if (el && el !== document.body && el.querySelectorAll('[role="listbox"]').length === 1) {
+        return Array.from(el.querySelectorAll(':scope > [role="option"]')).filter(isVisible);
+      }
+      return [];
     };
 
     // option 为中心(而非 listbox 为中心):弹层「开」= 出现可见选项行。优先级:① 可见 listbox
     // 子树(react-select/MUI/Radix 干净作用域)→ ② aria-controls 祖先容器(antd 虚拟列表,锁本
-    // select)→ ③ 文档级兜底。跨库统一靠「可见 option(标准 role 或已知库 class)」而非「可见
+    // select)→ ③ 仅无显式关联时文档级兜底。跨库统一靠「可见 option(标准 role 或已知库 class)」而非「可见
     // listbox」(2026-06-03 antd v6 + react-select live 修)。
     const optionPool = (): HTMLElement[] => {
+      const ids = controlsId();
+      if (ids) {
+        for (const id of ids.split(/\s+/)) {
+          const list = document.getElementById(id);
+          if (!list) continue;
+          const options = ariaControlsScope(list);
+          if (options.length) return options;
+        }
+        return [];
+      }
       const lb = findVisibleListbox();
-      if (lb) {
-        const scoped = collectVisible(lb);
-        if (scoped.length > 0) return scoped;
-      }
-      const scope = ariaControlsScope();
-      if (scope) {
-        const s = collectVisible(scope);
-        if (s.length > 0) return s;
-      }
-      return collectVisible(document);
+      const scoped = lb && collectVisible(lb);
+      return scoped?.length ? scoped : collectVisible(document);
     };
 
     const clicked: string[] = [];
     const unknown: string[] = [];
+    let previousFilter: string | undefined;
 
     for (const label of labels) {
       const wantLabel = norm(label);
@@ -259,7 +258,7 @@
         const kbTarget = (searchInput ?? trigger) as HTMLElement | null;
         // 清掉上一 label 的 typeahead 残留:带串 ArrowDown 会按残留串过滤把列表筛空,
         // 多选第二个 label 走键盘开时找不到选项误报 unknown(评审 HIGH-2)。
-        if (searchInput && searchInput.value) {
+        if (searchInput && searchInput.value && searchInput.value === previousFilter) {
           const sv = Object.getOwnPropertyDescriptor(
             window.HTMLInputElement.prototype,
             "value",
@@ -324,6 +323,7 @@
           writeFilter("");
           await sleep(30);
           writeFilter(wantLabel);
+          previousFilter = wantLabel;
           hit = await waitFor(findEnabled, optWait());
         }
       }

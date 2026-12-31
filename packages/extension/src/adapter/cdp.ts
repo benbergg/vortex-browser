@@ -78,12 +78,70 @@ interface ClickGuard {
   node: string;
   hit: string;
   external: boolean;
+  parentSlot?: number | "shadow";
+}
+
+// A cross-origin child can compare WindowProxy identities but cannot read its host DOM.
+// Resolve the same slot in the parent's isolated world, including shadow-hosted frames.
+async function crossOriginPoint(tabId: number, slot: number | "shadow", x: number, y: number) {
+  // Shadow-hosted children are not indexed by window.frames. Only use elimination
+  // when the browser frame tree confirms exactly one unindexed direct child.
+  const childCount = slot === "shadow"
+    ? (await chrome.webNavigation.getAllFrames({ tabId }))?.filter(frame => frame.parentFrameId === 0).length
+    : undefined;
+  const [row] = await chrome.scripting.executeScript({
+    target: { tabId, frameIds: [0] }, world: "ISOLATED",
+    func: (index: number | "shadow", cx: number, cy: number, count: number | null) => {
+      const child = index === "shadow" ? null : window.frames[index];
+      if (index === "shadow" ? count !== window.length + 1 : !child) return null;
+      const shadow = (el: Element) => el.shadowRoot ??
+        (el instanceof HTMLElement ? chrome.dom?.openOrClosedShadowRoot(el) : null);
+      function find(root: Document | ShadowRoot): HTMLIFrameElement | null {
+        for (const frame of Array.from(root.querySelectorAll("iframe"))) {
+          if (child ? frame.contentWindow === child : root instanceof ShadowRoot && frame.contentWindow) return frame;
+        }
+        if (child) return null;
+        for (const el of Array.from(root.querySelectorAll("*"))) {
+          const nested = shadow(el);
+          if (!nested) continue;
+          const match = find(nested);
+          if (match) return match;
+        }
+        return null;
+      }
+      const owner = find(document);
+      if (!owner) return null;
+      // Only a translation plus the border is represented in the point below.
+      for (let el: Element | null = owner; el; el = el.assignedSlot ?? el.parentElement ?? (el.getRootNode() as ShadowRoot).host) {
+        const s = window.getComputedStyle(el);
+        if (el === owner && [s.paddingLeft, s.paddingRight, s.paddingTop, s.paddingBottom].some(p => p !== '0px')) return 'geometry';
+        if ([s.transform, s.translate, s.rotate, s.scale].some(v => v !== 'none') ||
+            (s.zoom !== '1' && s.zoom !== 'normal')) return 'geometry';
+      }
+      const bounds = owner.getBoundingClientRect();
+      const x = bounds.left + owner.clientLeft + cx;
+      const y = bounds.top + owner.clientTop + cy;
+      let hit = document.elementFromPoint(x, y);
+      while (hit && hit !== owner) {
+        const inner = shadow(hit)?.elementFromPoint(x, y);
+        if (!inner || inner === hit) return null;
+        hit = inner;
+      }
+      return hit === owner ? { x, y } : null;
+    },
+    args: [slot, x, y, childCount ?? null],
+  });
+  if (row?.result === 'geometry') throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Cannot map iframe coordinates with padding or transforms");
+  if (slot === "shadow" && !row?.result) throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Cannot uniquely verify the shadow iframe");
+  if (!row?.result) throw vtxError(VtxErrorCode.ELEMENT_OCCLUDED, "Cannot verify the target iframe at the click point");
+  return row.result;
 }
 
 type ClickDocument = Document & {
   __vortexClickNodes?: {
     ids: WeakMap<Element, string>;
     contains(target: Element, hit: Element): boolean;
+    canMapOwner?(owner: Element): boolean;
   };
 };
 
@@ -98,9 +156,15 @@ async function verifyMovedHit(tabId: number, documentId: string, selector: strin
       if (!state || matches.length !== 1 || !el.isConnected || el.ownerDocument !== document || state.ids.get(el) !== before.node) return false;
       if (!resolve.isEnabled(el)) return "disabled";
       // 鼠标停在顶层原坐标。移入后宿主可能被遮挡或移动，不能沿用旧帧偏移。
-      if (window !== window.top) {
+      if (before.parentSlot !== undefined) {
+        if (window.parent !== window.top) return false;
+        if (before.parentSlot === "shadow") {
+          for (let i = 0; i < window.parent.length; i++) if (window.parent.frames[i] === window) return false;
+        } else if (window.parent.frames[before.parentSlot] !== window) return false;
+      } else if (window !== window.top) {
         const owner = window.frameElement;
         if (!owner?.isConnected || window.parent !== window.top) return false;
+        if (!state.canMapOwner?.(owner)) return 'geometry';
         let parentHit = owner.ownerDocument.elementFromPoint(px, py);
         while (parentHit?.shadowRoot) {
           const inner = parentHit.shadowRoot.elementFromPoint(px, py);
@@ -127,6 +191,7 @@ async function verifyMovedHit(tabId: number, documentId: string, selector: strin
   if (results.length !== 1 || row.frameId !== frameId || row.documentId !== documentId) {
     throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Original document unavailable after mouse movement");
   }
+  if (row.result === 'geometry') throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Cannot map iframe coordinates with padding or transforms");
   if (row.result === "disabled") throw vtxError(VtxErrorCode.ELEMENT_DISABLED, "Target disabled after mouse movement");
   if (row.result === "occluded") throw vtxError(VtxErrorCode.ELEMENT_OCCLUDED, "Target covered after mouse movement");
   if (row.result !== true) throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Target changed after mouse movement");
@@ -255,20 +320,42 @@ export async function cdpClickElement(
             };
           }
         }
-        // 同 URL 的兄弟帧不能靠 src 区分。只在同源直属帧内换算并核对实际宿主。
+        // 同源直属帧可直接读宿主；跨源直属帧先用 WindowProxy 确认父窗口中的位置。
         let topPoint: { x: number; y: number } | undefined;
+        let parentSlot: ClickGuard["parentSlot"];
+        let canMapOwner: ((owner: Element) => boolean) | undefined;
         if (checkFrameOwner && window.parent === window.top) {
           let parentDoc: Document | undefined;
           try {
             parentDoc = window.parent.document;
           } catch (error) {
-            // 跨源仍走原有偏移查询。
             if (!(error instanceof DOMException && error.name === "SecurityError")) throw error;
+            if (guarded) {
+              for (let i = 0; i < window.parent.length; i++) {
+                if (window.parent.frames[i] === window) { parentSlot = i; break; }
+              }
+              parentSlot ??= "shadow";
+            }
           }
           if (parentDoc) {
             const owner = window.frameElement;
             if (!owner?.isConnected || owner.ownerDocument !== parentDoc) {
               return { errorCode: "STALE_SNAPSHOT", error: "Target frame is no longer attached" };
+            }
+            if (guarded) {
+              // The post-move probe runs in the same child document. Keep the check
+              // with its node identities so both probes use the same mapping rules.
+              canMapOwner = (frame) => {
+                const view = frame.ownerDocument.defaultView!;
+                for (let el: Element | null = frame; el; el = el.assignedSlot ?? el.parentElement ?? (el.getRootNode() as ShadowRoot).host) {
+                  const s = view.getComputedStyle(el);
+                  if (el === frame && [s.paddingLeft, s.paddingRight, s.paddingTop, s.paddingBottom].some(p => p !== '0px')) return false;
+                  if ([s.transform, s.translate, s.rotate, s.scale].some(v => v !== 'none') ||
+                      (s.zoom !== '1' && s.zoom !== 'normal')) return false;
+                }
+                return true;
+              };
+              if (!canMapOwner(owner)) return { errorCode: 'STALE_SNAPSHOT', error: 'Cannot map iframe coordinates with padding or transforms' };
             }
             const bounds = owner.getBoundingClientRect();
             const x = bounds.left + owner.clientLeft + cxInner;
@@ -286,7 +373,7 @@ export async function cdpClickElement(
           }
         }
         let guard: ClickGuard | undefined;
-        if (guarded && (!checkFrameOwner || topPoint) && topEl) {
+        if (guarded && (!checkFrameOwner || topPoint || parentSlot !== undefined) && topEl) {
           const state = (document as ClickDocument).__vortexClickNodes ??= {
             ids: new WeakMap<Element, string>(),
             contains(target: Element, hit: Element) {
@@ -296,6 +383,7 @@ export async function cdpClickElement(
               return false;
             },
           };
+          if (canMapOwner) state.canMapOwner = canMapOwner;
           const id = (node: Element) => {
             let value = state.ids.get(node);
             if (!value) {
@@ -304,7 +392,7 @@ export async function cdpClickElement(
             }
             return value;
           };
-          guard = { node: id(el), hit: id(topEl), external: !state.contains(el, topEl) };
+          guard = { node: id(el), hit: id(topEl), external: !state.contains(el, topEl), parentSlot };
         }
         const result = {
           ...(guard ? { guard } : {}),
@@ -334,7 +422,11 @@ export async function cdpClickElement(
   // 传 debuggerMgr 启用 CDP 兜底：DOM 够不到 shadow 内嵌 iframe 时(如 oopif-in-csr
   // 跨源 iframe ⊂ closed shadow)经 CDP 穿 shadow 拿 offset，否则 realMouse 点空。
   let px = cx, py = cy;
-  if (topPoint) {
+  if (guard?.parentSlot !== undefined) {
+    const point = await crossOriginPoint(tabId, guard.parentSlot, cx, cy);
+    px = point.x;
+    py = point.y;
+  } else if (topPoint) {
     px = topPoint.x;
     py = topPoint.y;
   } else {
@@ -433,7 +525,13 @@ export async function cdpClickElement(
       }
       if (!valid || !getSnapshotEntry(pagination.snapshotId)) throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Cannot verify the captured target and its frame chain at the mouse position; the page may have changed or the frame may be inaccessible");
     } : guardDocumentId && guard ? async () => {
-      await verifyMovedHit(tabId, guardDocumentId, selector, px, py, guard, frameId);
+      if (guard.parentSlot !== undefined) {
+        const point = await crossOriginPoint(tabId, guard.parentSlot, cx, cy);
+        if (point.x !== px || point.y !== py) throw vtxError(VtxErrorCode.STALE_SNAPSHOT, "Target iframe moved");
+        await verifyMovedHit(tabId, guardDocumentId, selector, cx, cy, guard, frameId);
+      } else {
+        await verifyMovedHit(tabId, guardDocumentId, selector, px, py, guard, frameId);
+      }
       if (deadlineAt !== undefined && performance.now() >= deadlineAt) {
         throw vtxError(VtxErrorCode.TIMEOUT, "Click dispatch deadline expired after mouse movement");
       }

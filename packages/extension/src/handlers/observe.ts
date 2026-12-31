@@ -10,6 +10,7 @@ import {
   getSnapshotEntry,
   deleteSnapshot,
   newSnapshotId,
+  SNAPSHOT_TTL_MS,
   setSnapshot,
   type SnapshotElement,
 } from "../lib/snapshot-store.js";
@@ -1238,6 +1239,7 @@ async function scanOneFrame(
         paginationToken: string | null,
         deadline: number,
         scanRequest: ScanRequest,
+        snapshotTtlMs: number,
         listenerRequest: ListenerRequest | null,
         axRequest: AXRequest | null,
       ) => {
@@ -1335,12 +1337,16 @@ async function scanOneFrame(
           return { url: location.href, title: document.title, viewport: { width: window.innerWidth, height: window.innerHeight, scrollY: window.scrollY, scrollHeight: document.documentElement.scrollHeight }, elements: [], candidateCount: 0, truncated: false, scopeError };
         }
         const scanRoot = scopeEl ?? document;
-        // Clear stale rids from previous observes on this frame so the
-        // attribute set never accumulates across long-lived SPA sessions
-        // and stale snapshot refs can't silently resolve to mis-rendered
-        // elements (review feedback on PR #19).
+        // A second scan may overlap a live ref. Only preserve the original node's
+        // marker: cloneNode copies the attribute but not its WeakMap entry.
+        type PositionRids = WeakMap<Element, { rid: string; keepUntil: number }>;
+        const doc = document as Document & { __vortexPositionRids?: PositionRids };
+        const positions = doc.__vortexPositionRids ??= new WeakMap();
         for (const stale of document.querySelectorAll("[data-vortex-rid]")) {
           if (Date.now() >= deadline || !ownsScan()) return null;
+          const saved = positions.get(stale);
+          if (saved && saved.keepUntil >= Date.now() && stale.getAttribute("data-vortex-rid") === saved.rid) continue;
+          positions.delete(stale);
           stale.removeAttribute("data-vortex-rid");
         }
         if (Date.now() >= deadline || !ownsScan()) return null;
@@ -2313,10 +2319,16 @@ const INTERACTIVE_SELECTORS = [
         // (1) light-DOM 路径选择器歧义；(2) shadow-internal 元素（路径在 shadow 边界断裂）。
         // setAttribute 失败（非 Element / sandbox shadow）时返回 null，由调用方回退。
         // 注意：ridCounter 在 try 块之前自增，失败时 ridCounter 仍自增一格，无害——该 rid 不写入任何元素。
-        function stampRid(el: Element): string | null {
+        function stampRid(el: Element, positional = false): string | null {
+          const saved = positions.get(el);
+          if (saved && el.getAttribute("data-vortex-rid") === saved.rid) {
+            if (positional && !paginationToken) saved.keepUntil = deadline + snapshotTtlMs;
+            return `[data-vortex-rid="${saved.rid}"]`;
+          }
           const rid = ridPrefix + ridCounter++;
           try {
             setMarker(el, "data-vortex-rid", rid);
+            if (positional && !paginationToken) positions.set(el, { rid, keepUntil: deadline + snapshotTtlMs });
             return `[data-vortex-rid="${rid}"]`;
           } catch (err) {
             try {
@@ -2405,12 +2417,11 @@ const INTERACTIVE_SELECTORS = [
             depth++;
           }
           const sel = parts.join(" > ");
-          // Path may collide with sibling structures (Element Plus v-for
-          // groups, repeated table rows, etc.). When ambiguous, stamp the
-          // element with a unique data-vortex-rid attribute and return
-          // that — guarantees a 1:1 selector for downstream act/extract.
-          if (document.querySelectorAll(sel).length > 1) {
-            const stamped = stampRid(el);
+          // Even a unique positional path can point to a different row after sorting.
+          // Bind the ref to the observed node, not its current sibling position.
+          const positional = sel.includes(":nth-of-type(");
+          if (positional || document.querySelectorAll(sel).length > 1) {
+            const stamped = stampRid(el, positional);
             if (stamped) return stamped;
             // 戳记失败 → 落到（仍歧义的）路径，让运行时得到可读的 SELECTOR_AMBIGUOUS。
           }
@@ -4911,7 +4922,7 @@ const INTERACTIVE_SELECTORS = [
           ...(scopeError ? { scopeError } : {}),
         };
       },
-      args: [maxElements, viewport, includeText, includeAX, filterMode, scopeSelector, scopePagination, paginationToken, deadline, scanRequest,
+      args: [maxElements, viewport, includeText, includeAX, filterMode, scopeSelector, scopePagination, paginationToken, deadline, scanRequest, SNAPSHOT_TTL_MS,
         listenerRequests.find((request) => request.frameId === frameId && request.documentId === target.documentId) ?? null, axRequest],
       world: "MAIN",
     });
