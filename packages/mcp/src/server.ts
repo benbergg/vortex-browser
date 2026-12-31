@@ -1331,6 +1331,12 @@ export async function handleCallTool(
       const compact = JSON.stringify({ ...action, postText: { status: "unavailable" } }, null, 2);
       resultText = compact.length <= RESPONSE_SIZE_LIMIT ? compact : JSON.stringify(action, null, 2);
     }
+    // 仅在去掉缩进能完整交付时切换格式；仍超限保留原截断内容和长度提示。
+    if (resultText.length > RESPONSE_SIZE_LIMIT && readCss === undefined &&
+        resultForTool !== null && typeof resultForTool === "object") {
+      const compact = JSON.stringify(resultForTool);
+      if (compact.length <= RESPONSE_SIZE_LIMIT) resultText = compact;
+    }
     // 自陈跟在载荷之后独立成块:载荷保持可 JSON.parse,截断也先截载荷不吃掉自陈。
     // 前置换行:客户端拼接相邻文本块时不加分隔符,否则会贴成 `}[vortex-diagnosis]`。
     const diagBlock = diagnosis
